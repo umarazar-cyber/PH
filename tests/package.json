@@ -1,0 +1,14 @@
+{
+  "name": "payroll-tests",
+  "private": true,
+  "description": "Tests for the payroll app. Nothing here is used by the website.",
+  "scripts": {
+    "test": "npm run test:rules && npm run test:screens",
+    "test:rules": "node --test engine.test.js",
+    "test:screens": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "xlsx": "0.18.5"
+  }
+}

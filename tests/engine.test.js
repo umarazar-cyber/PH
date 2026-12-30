@@ -1,0 +1,477 @@
+/* Pay rule tests for engine.js. Run from the site root with: node --test tests/engine.test.js
+   All staff, salaries and punches here are invented. */
+'use strict';
+const { test, describe } = require('node:test');
+const assert = require('node:assert/strict');
+const E = require('../engine.js');
+
+const SEP = '2026-09', OCT = '2026-10';          // Sundays in September 2026: 6, 13, 20, 27
+const BASIC = 42000;                             // daily rate 1,400
+
+/* ---------- small builders for made-up data ---------- */
+const SETTINGS = {
+  otRate: 150, leaveBonus: 3000, rateDays: 30, otBlock: 30, lateGrace: 15, lateBlock: 30, shortMax: 120,
+  freeShort: 2, freeHalf: 1, sunHours: 5, alOffice: 8, alCompany: 24, underHalfDays: 1
+};
+const SHIFTS = [
+  { code: 'S1', name: '9.00am – 7.00pm', start: '09:00', end: '19:00', allowance: '', sunRule: '5hr' },
+  { code: 'S2', name: '9.00am – 7.30pm', start: '09:00', end: '19:30', allowance: '', sunRule: '5hr' },
+  { code: 'S3', name: '7.30am – 4.30pm', start: '07:30', end: '16:30', allowance: '', sunRule: 'off' },
+  { code: 'S4', name: '7.30am – 6.00pm', start: '07:30', end: '18:00', allowance: '', sunRule: '5hr' },
+  { code: 'S5', name: '9.00am – 6.00pm', start: '09:00', end: '18:00', allowance: '', sunRule: 'off' }
+];
+const person = o => ({ id: '901', name: 'Test Person', location: 'Factory', category: 'Company', shift: 'S1', basic: BASIC, allowance: '', active: true, ...o });
+const state = o => ({
+  settings: { ...SETTINGS }, locations: ['Factory', 'Shop 1', 'Shop 2', 'Warehouse'], shifts: SHIFTS.map(s => ({ ...s })), staff: [person()],
+  punches: [], daysOff: [], poya: [], earlyDays: [], lateApprovals: [], leave: [], advances: [], loans: [], adjustments: [], salaryChanges: [], ...o
+});
+const two = n => String(n).padStart(2, '0');
+const date = (d, ym = SEP) => ym + '-' + two(d);
+const punch = (d, times, { id = '901', ym = SEP } = {}) => times.map(t => [id, date(d, ym) + 'T' + t + ':00']);
+const isSunday = (d, ym) => new Date(date(d, ym) + 'T00:00:00Z').getUTCDay() === 0;
+
+/* Punches for someone who works every day exactly to a 9:00-19:00 shift (9:00-14:00 on Sundays).
+   `other` replaces single days: { 8: ['09:22', '19:00'], 9: [] }. An empty list means no punches. */
+function fullMonth(other = {}, { id = '901', ym = SEP } = {}) {
+  const out = [];
+  for (let d = 1; d <= E.daysIn(ym); d++) out.push(...punch(d, other[d] || ['09:00', isSunday(d, ym) ? '14:00' : '19:00'], { id, ym }));
+  return out;
+}
+const pay = (S, ym = SEP, id = '901') => E.computeMonth(S, ym).rows.find(r => r.id === id);
+/* one worked day looked at by itself */
+const oneDay = (d, times, extra = {}, who = {}) => pay(state({ staff: [person(who)], punches: punch(d, times), ...extra })).days[d - 1];
+
+/* ---------- the rules ---------- */
+describe('A month with nothing unusual', () => {
+  test('pays basic and the leave bonus, with no cuts', () => {
+    const r = pay(state({ punches: fullMonth() }));
+    assert.equal(r.required, 30);
+    assert.equal(r.dailyRate, 1400);
+    assert.equal(r.absent, 0);
+    assert.equal(r.bonus, 3000);
+    assert.equal(r.otPay, 0);
+    assert.equal(r.net, 45000);
+  });
+
+  test('net pay adds every earning and takes off every deduction', () => {
+    const S = state({
+      staff: [person({ allowance: 2000 })],
+      punches: fullMonth({ 8: ['09:22', '19:00'], 9: ['09:00', '21:00'], 10: [] }),
+      adjustments: [{ id: '901', month: SEP, absentOverride: '', otAdj: 1, incentive: 500, otherDed: 250, remarks: '' }],
+      advances: [{ id: '901', date: date(5), amount: 4000 }],
+      loans: [{ id: '901', amount: 10000, instalment: 1000, first: SEP, extra: '' }]
+    });
+    S.shifts[0].allowance = 600;
+    const r = pay(S);
+    assert.equal(r.otPay, 450);                    // 2 hours worked + 1 hour corrected
+    assert.equal(r.noPay, 1400);
+    assert.equal(r.lateDed, 70);
+    assert.equal(r.bonus, 0);
+    assert.equal(r.gross, 42000 + 2000 + 600 + 450 + 500 - 1400 - 70);
+    assert.equal(r.deductions, 1000 + 4000 + 250);
+    assert.equal(r.net, 44080 - 5250);
+  });
+
+  test('someone marked not active is left out', () => {
+    assert.equal(E.computeMonth(state({ staff: [person({ active: false })] }), SEP).rows.length, 0);
+  });
+});
+
+describe('Lateness', () => {
+  test('example 1: arrives 9:22, not informed: 30 minutes, 70 off', () => {
+    const r = pay(state({ punches: fullMonth({ 8: ['09:22', '19:00'] }) }));
+    assert.equal(r.lateMin, 30);
+    assert.equal(r.lateDed, 70);
+    assert.equal(r.bonus, 3000);                   // lateness alone does not lose the bonus
+  });
+
+  for (const [arrive, late, charged] of [
+    ['09:00', 0, 0], ['09:15', 15, 0], ['09:16', 16, 30], ['09:45', 45, 30], ['09:46', 46, 60], ['10:15', 75, 60], ['10:16', 76, 90], ['10:45', 105, 90], ['10:46', 106, 120]
+  ]) test(`example 2: ${late} minutes late is charged ${charged}`, () => {
+    const d = oneDay(8, [arrive, '19:00']);
+    assert.equal(d.late, late);
+    assert.equal(d.charged, charged);
+  });
+
+  test('late minutes from different days add up', () => {
+    const r = pay(state({ punches: fullMonth({ 8: ['09:16', '19:00'], 9: ['09:46', '19:00'] }) }));
+    assert.equal(r.lateMin, 90);
+    assert.equal(r.lateDed, 210);
+  });
+
+  for (const [shift, start, end, hours, cut] of [['S1', '09:00', '19:00', 10, 70], ['S2', '09:00', '19:30', 10.5, 67], ['S3', '07:30', '16:30', 9, 78], ['S4', '07:30', '18:00', 10.5, 67], ['S5', '09:00', '18:00', 9, 78]])
+    test(`the cut uses the normal hours of the shift: ${shift} is ${hours} hours, so 30 minutes is ${cut}`, () => {
+      const lateIn = start.slice(0, 2) + ':' + two(+start.slice(3) + 20);
+      const r = pay(state({ staff: [person({ shift })], punches: punch(8, [lateIn, end]) }));
+      assert.equal(r.lateMin, 30);
+      assert.equal(r.lateDed, cut);
+    });
+
+  test('no late charge on a day off', () => {
+    assert.equal(oneDay(8, ['10:30', '19:00'], { daysOff: [{ date: date(8), applies: 'All' }] }).charged, 0);
+  });
+
+  test('example 12: informed, 90 minutes late: no late charge, counts as a short leave', () => {
+    const lateApprovals = [{ id: '901', date: date(8) }];
+    const d = oneDay(8, ['10:30', '19:00'], { lateApprovals });
+    assert.equal(d.charged, 0);
+    assert.equal(d.short, 90);
+    assert.equal(d.type, 'Short leave');
+    const r = pay(state({ punches: fullMonth({ 8: ['10:30', '19:00'] }), lateApprovals }));
+    assert.equal(r.lateDed, 0);
+  });
+
+  test('example 12: informed lateness is added to leaving early, and can make a half day', () => {
+    const lateApprovals = [{ id: '901', date: date(8) }];
+    const at = out => { const d = oneDay(8, ['10:30', out], { lateApprovals }); return [d.short, d.type, d.charged]; };
+    assert.deepEqual(at('18:30'), [120, 'Short leave', 0]);
+    assert.deepEqual(at('18:29'), [121, 'Half day', 0]);
+  });
+
+  test('informed lateness inside the 15 minute grace counts for nothing', () => {
+    const lateApprovals = [{ id: '901', date: date(8) }];
+    assert.equal(oneDay(8, ['09:15', '19:00'], { lateApprovals }).type, '');
+    assert.equal(oneDay(8, ['09:16', '19:00'], { lateApprovals }).type, 'Short leave');
+  });
+
+  test('being informed covers only that person on that date', () => {
+    assert.equal(oneDay(8, ['09:22', '19:00'], { lateApprovals: [{ id: '901', date: date(9) }] }).charged, 30);
+    assert.equal(oneDay(8, ['09:22', '19:00'], { lateApprovals: [{ id: '902', date: date(8) }] }).charged, 30);
+  });
+});
+
+describe('Overtime', () => {
+  for (const [leave, hours] of [['19:00', 0], ['19:10', 0], ['19:29', 0], ['19:30', 0.5], ['19:40', 0.5], ['19:59', 0.5], ['20:00', 1], ['20:20', 1], ['20:45', 1.5]])
+    test(`example 3: shift ends 19:00, leaves ${leave}: ${hours} hours`, () => assert.equal(oneDay(8, ['09:00', leave]).ot, hours));
+
+  test('is paid at the hourly rate', () => {
+    const r = pay(state({ punches: fullMonth({ 8: ['09:00', '20:45'] }) }));
+    assert.equal(r.otHours, 1.5);
+    assert.equal(r.otPay, 225);
+  });
+
+  test('example 4: arrives 7:30 on a called-in-early day for their location: 1.5 hours', () => {
+    const early = applies => oneDay(8, ['07:30', '19:00'], { earlyDays: [{ date: date(8), applies }] }).ot;
+    assert.equal(early('Factory'), 1.5);
+    assert.equal(early('All'), 1.5);
+    assert.equal(early('Warehouse'), 0);           // another location was called in
+  });
+  test('example 4: arrives 6:50 on a normal day: 0', () => assert.equal(oneDay(8, ['06:50', '19:00']).ot, 0));
+
+  test('called-in-early overtime also counts whole 30 minute blocks', () => {
+    const early = arrive => oneDay(8, [arrive, '19:00'], { earlyDays: [{ date: date(8), applies: 'Factory' }] }).ot;
+    assert.equal(early('08:31'), 0);
+    assert.equal(early('08:30'), 0.5);
+  });
+
+  test('early and late overtime on the same day are added together', () => {
+    assert.equal(oneDay(8, ['07:30', '20:00'], { earlyDays: [{ date: date(8), applies: 'All' }] }).ot, 2.5);
+  });
+});
+
+describe('Sundays and Poya days', () => {
+  const poya = [{ date: date(8), name: 'Test Poya' }];     // a Tuesday
+
+  test('example 5: Sunday, 9:00-19:00 shift, works 8:55-17:00: 3 hours', () => assert.equal(oneDay(6, ['08:55', '17:00']).ot, 3));
+  test('Sunday overtime starts after 5 hours', () => {
+    assert.equal(oneDay(6, ['09:00', '14:29']).ot, 0);
+    assert.equal(oneDay(6, ['09:00', '14:30']).ot, 0.5);
+  });
+  test('example 6: Sunday, 7:30-16:30 shift, works 7:25-16:35: 9 hours, day off worked, no short leave', () => {
+    const d = oneDay(6, ['07:25', '16:35'], {}, { shift: 'S3' });
+    assert.equal(d.ot, 9);
+    assert.equal(d.dayOff, true);
+    assert.equal(d.check, 'Worked on day off');
+    assert.equal(d.type, '');
+  });
+  test('example 7: Sunday, 7:30-18:00 shift, works 7:30-14:00: 1.5 hours', () => assert.equal(oneDay(6, ['07:30', '14:00'], {}, { shift: 'S4' }).ot, 1.5));
+  test('example 8: Poya, 9:00-18:00 shift, works 9:00-13:40: 4.5 hours', () => {
+    const d = oneDay(8, ['09:00', '13:40'], { poya }, { shift: 'S5' });
+    assert.equal(d.ot, 4.5);
+    assert.equal(d.type, '');
+  });
+  test('example 8: Poya, 9:00-19:00 shift, works 9:00-19:10: 5 hours', () => assert.equal(oneDay(8, ['09:00', '19:10'], { poya }).ot, 5));
+
+  for (const [shift, sunday, poyaDay] of [['S1', false, false], ['S2', false, false], ['S3', true, true], ['S4', false, false], ['S5', true, true]])
+    test(`company staff on ${shift}: Sunday and Poya are ${sunday ? 'days off' : 'working days'}`, () => {
+      const r = pay(state({ staff: [person({ shift })], poya }));
+      assert.equal(r.days[5].dayOff, sunday);
+      assert.equal(r.days[7].dayOff, poyaDay);
+    });
+  test('S2 also works 5 hours on a Sunday', () => assert.equal(oneDay(6, ['09:00', '15:00'], {}, { shift: 'S2' }).ot, 1));
+  test('a shift that has Sundays off does not need them worked', () => {
+    assert.equal(pay(state({ staff: [person({ shift: 'S3' })] })).required, 26);
+    assert.equal(pay(state()).required, 30);
+  });
+  test('short leave and half day on a Sunday are measured against the 5 hour day', () => {
+    assert.equal(oneDay(6, ['09:00', '12:00']).type, 'Short leave');       // 120 short
+    assert.equal(oneDay(6, ['09:00', '11:59']).type, 'Half day');          // 121 short
+    assert.equal(oneDay(6, ['09:00', '11:30']).type, 'Half day');          // exactly half of 5 hours
+    assert.equal(oneDay(6, ['09:00', '11:29']).type, 'Under half day');
+  });
+});
+
+describe('Short leave, half day and under half day', () => {
+  for (const [leave, type] of [['19:00', ''], ['18:59', 'Short leave'], ['17:00', 'Short leave'], ['16:59', 'Half day'], ['14:00', 'Half day'], ['13:59', 'Under half day']])
+    test(`9:00-19:00 shift, leaves ${leave}: ${type || 'full day'}`, () => assert.equal(oneDay(8, ['09:00', leave]).type, type));
+
+  test('two short leaves are free', () => {
+    const r = pay(state({ punches: fullMonth({ 1: ['09:00', '17:00'], 2: ['09:00', '17:00'] }) }));
+    assert.equal(r.att.short, 2);
+    assert.equal(r.lateMin, 0);
+    assert.equal(r.net, 45000);
+  });
+  test('example 9: four short leaves of 30, 30, 30 and 60: 90 minutes charged, 210 off', () => {
+    const r = pay(state({ punches: fullMonth({ 1: ['09:00', '18:30'], 2: ['09:00', '18:30'], 3: ['09:00', '18:30'], 4: ['09:00', '18:00'] }) }));
+    assert.equal(r.att.short, 4);
+    assert.equal(r.lateMin, 90);
+    assert.equal(r.lateDed, 210);
+  });
+  test('example 10: one half day is free; a second, 300 minutes short, takes off 700', () => {
+    const one = pay(state({ punches: fullMonth({ 1: ['09:00', '14:00'] }) }));
+    assert.equal(one.att.half, 1);
+    assert.equal(one.lateDed, 0);
+    const both = pay(state({ punches: fullMonth({ 1: ['09:00', '14:00'], 2: ['09:00', '14:00'] }) }));
+    assert.equal(both.att.half, 2);
+    assert.equal(both.lateMin, 300);
+    assert.equal(both.lateDed, 700);
+    assert.equal(both.bonus, 3000);
+  });
+  test('the free short leaves and half day start again each month', () => {
+    const early = { 1: ['09:00', '18:00'], 2: ['09:00', '18:00'], 5: ['09:00', '14:00'] };
+    const S = state({ punches: fullMonth(early).concat(fullMonth(early, { ym: OCT })) });
+    assert.equal(pay(S, SEP).lateDed, 0);
+    assert.equal(pay(S, OCT).lateDed, 0);
+  });
+  test('free ones are used in date order: only the later, bigger ones are charged', () => {
+    const r = pay(state({ punches: fullMonth({ 1: ['09:00', '18:50'], 2: ['09:00', '18:40'], 3: ['09:00', '17:00'], 7: ['09:00', '15:00'], 8: ['09:00', '14:30'] }) }));
+    assert.deepEqual([1, 2, 3, 7, 8].map(d => r.days[d - 1].extra), [0, 0, 120, 0, 270]);
+  });
+  test('example 11: works 8:55-12:30: under half day, one no-pay day, no bonus', () => {
+    const r = pay(state({ punches: fullMonth({ 8: ['08:55', '12:30'] }) }));
+    assert.equal(r.days[7].type, 'Under half day');
+    assert.equal(r.noPayDays, 1);
+    assert.equal(r.noPay, 1400);
+    assert.equal(r.bonus, 0);
+  });
+});
+
+describe('Absence, no-pay and the leave bonus', () => {
+  test('one absent day takes off a day and the bonus', () => {
+    const r = pay(state({ punches: fullMonth({ 8: [] }) }));
+    assert.equal(r.noPayDays, 1);
+    assert.equal(r.noPay, 1400);
+    assert.equal(r.bonus, 0);
+    assert.equal(r.net, 40600);
+  });
+  for (const [ym, days] of [['2026-02', 28], [SEP, 30], [OCT, 31]])
+    test(`the daily rate is basic / 30 in a ${days}-day month`, () => {
+      const r = pay(state({ punches: fullMonth({ 3: [] }, { ym }) }), ym);
+      assert.equal(r.required, days);
+      assert.equal(r.dailyRate, 1400);
+      assert.equal(r.noPay, 1400);
+    });
+  test('the no-pay deduction is rounded to whole rupees', () => {
+    const cut = basic => pay(state({ staff: [person({ basic })], punches: fullMonth({ 8: [] }) })).noPay;
+    assert.equal(cut(40000), 1333);                // 1,333.33
+    assert.equal(cut(41000), 1367);                // 1,366.67
+  });
+  test('working on a day off does not make up for an absent day', () => {
+    const r = pay(state({ punches: fullMonth({ 9: [] }), daysOff: [{ date: date(8), applies: 'All' }] }));
+    assert.equal(r.required, 29);
+    assert.equal(r.absent, 1);
+  });
+  test('first punch is in, last is out, whatever order and however many', () => {
+    const d = oneDay(8, ['13:00', '19:40', '09:00', '14:00']);
+    assert.equal(E.hhmm(d.tin), '09:00');
+    assert.equal(E.hhmm(d.tout), '19:40');
+    assert.equal(d.ot, 0.5);
+  });
+  test('one punch counts as present, with no overtime, and is flagged', () => {
+    const r = pay(state({ punches: fullMonth({ 8: ['09:00'] }) }));
+    assert.equal(r.days[7].check, 'Missing punch');
+    assert.equal(r.att.missing, 1);
+    assert.equal(r.absent, 0);
+    assert.equal(r.days[7].ot, 0);
+  });
+  test('example 18: an absent-days override of 0 gives the bonus and full basic', () => {
+    const r = pay(state({ adjustments: [{ id: '901', month: SEP, absentOverride: 0 }] }));
+    assert.equal(r.absentAuto, 30);
+    assert.equal(r.absent, 0);
+    assert.equal(r.noPay, 0);
+    assert.equal(r.bonus, 3000);
+    assert.equal(r.net, 45000);
+  });
+  test('an override of 2 replaces the counted days; a blank one changes nothing', () => {
+    const at = absentOverride => pay(state({ punches: fullMonth({ 8: [] }), adjustments: [{ id: '901', month: SEP, absentOverride }] })).noPayDays;
+    assert.equal(at(2), 2);
+    assert.equal(at(''), 1);
+  });
+  test('an adjustment applies only to its own month and person', () => {
+    const r = pay(state({ punches: fullMonth(), adjustments: [{ id: '901', month: OCT, incentive: 500 }, { id: '902', month: SEP, incentive: 500 }] }));
+    assert.equal(r.incentive, 0);
+  });
+});
+
+describe('Days off', () => {
+  test('example 16: one entry for All and one for a single staff ID', () => {
+    const S = state({ staff: [person(), person({ id: '902' })], daysOff: [{ date: date(6), applies: 'All' }, { date: date(8), applies: '901' }] });
+    assert.equal(pay(S, SEP, '901').required, 28);
+    assert.equal(pay(S, SEP, '902').required, 29);
+  });
+  test('an entry can name a location or a category', () => {
+    const at = applies => pay(state({ daysOff: [{ date: date(8), applies }] })).required;
+    assert.equal(at('Factory'), 29);
+    assert.equal(at('Shop 1'), 30);
+    assert.equal(at('Company'), 29);
+    assert.equal(at('Office'), 30);
+  });
+  test('two entries for the same day take off one day', () => {
+    assert.equal(pay(state({ daysOff: [{ date: date(8), applies: 'All' }, { date: date(8), applies: '901' }] })).required, 29);
+  });
+  test('a day off is paid and keeps the bonus', () => {
+    assert.equal(pay(state({ punches: fullMonth({ 8: [] }), daysOff: [{ date: date(8), applies: 'All' }] })).net, 45000);
+  });
+  test('example 16: office staff get Poya days off; company staff do not', () => {
+    const S = state({ staff: [person({ category: 'Office' }), person({ id: '902', category: 'Company' })], poya: [{ date: date(8) }] });
+    assert.equal(pay(S, SEP, '901').required, 29);
+    assert.equal(pay(S, SEP, '902').required, 30);
+  });
+});
+
+describe('Annual leave', () => {
+  /* `before` days used earlier in the year, `now` days taken in September */
+  function leave(category, before, now) {
+    const gone = {}; for (let d = 1; d <= now; d++) gone[d] = [];
+    return pay(state({
+      staff: [person({ category })], punches: fullMonth(gone),
+      leave: [{ id: '901', date: '2026-03-02', days: before }, { id: '901', date: date(1), days: now }].filter(l => l.days)
+    }));
+  }
+  for (const [category, limit] of [['Office', 8], ['Company', 24]]) {
+    test(`example 17: ${category} has ${limit} days; using the last one keeps the bonus`, () => {
+      const r = leave(category, limit - 1, 1);
+      assert.equal(r.ent, limit);
+      assert.equal(r.overLeave, 0);
+      assert.equal(r.leaveLeft, 0);
+      assert.equal(r.noPayDays, 0);
+      assert.equal(r.bonus, 3000);
+      assert.equal(r.net, 45000);
+    });
+    test(`example 17: ${category}, one day beyond ${limit} is no-pay`, () => {
+      const r = leave(category, limit - 1, 2);
+      assert.equal(r.paidLeave, 1);
+      assert.equal(r.overLeave, 1);
+      assert.equal(r.noPayDays, 1);
+      assert.equal(r.noPay, 1400);
+      assert.equal(r.bonus, 0);
+    });
+  }
+  test('the balance is for one calendar year', () => {
+    const r = pay(state({ punches: fullMonth(), leave: [{ id: '901', date: '2025-12-01', days: 24 }] }));
+    assert.equal(r.leaveLeft, 24);
+  });
+});
+
+describe('Loans, advances and pay changes', () => {
+  const loan = o => ({ id: '901', amount: 30000, instalment: 5000, first: '2026-08', extra: '', ...o });
+  const at = (l, ym) => { const x = E.computeLoans(state({ loans: [l] }), ym)[0]; return [x.deduct, x.after, x.status]; };
+
+  test('example 13: 30,000 at 5,000 from August: September takes 5,000 and leaves 20,000', () => {
+    const r = pay(state({ punches: fullMonth(), loans: [loan()] }));
+    assert.equal(r.loan, 5000);
+    assert.equal(r.loanBalance, 20000);
+    assert.equal(r.net, 40000);
+  });
+  test('nothing is taken before the first month or after the loan is cleared', () => {
+    assert.deepEqual(at(loan(), '2026-07'), [0, 30000, 'Active']);
+    assert.deepEqual(at(loan(), '2026-08'), [5000, 25000, 'Active']);
+    assert.deepEqual(at(loan(), '2027-01'), [5000, 0, 'Cleared']);
+    assert.deepEqual(at(loan(), '2027-02'), [0, 0, 'Cleared']);
+  });
+  test('example 13: the last instalment is only what is left', () => {
+    const l = loan({ amount: 12000 });
+    assert.deepEqual(at(l, '2026-09'), [5000, 2000, 'Active']);
+    assert.deepEqual(at(l, '2026-10'), [2000, 0, 'Cleared']);
+    assert.deepEqual(at(l, '2026-11'), [0, 0, 'Cleared']);
+  });
+  test('money repaid outside payroll lowers the balance', () => {
+    assert.deepEqual(at(loan({ extra: 10000 }), SEP), [5000, 10000, 'Active']);
+  });
+
+  test('example 14: September advances of 15,000 and 5,000, and one in August: 20,000', () => {
+    const S = state({ punches: fullMonth(), advances: [{ id: '901', date: date(1), amount: 15000 }, { id: '901', date: date(30), amount: 5000 }, { id: '901', date: '2026-08-31', amount: 7000 }] });
+    assert.equal(pay(S).advance, 20000);
+    assert.equal(pay(S).net, 25000);
+  });
+
+  test('example 15: a change from October leaves September on the old basic', () => {
+    const S = state({ salaryChanges: [{ id: '901', from: OCT, basic: 48000, allowance: '' }] });
+    assert.equal(pay(S, SEP).basic, 42000);
+    assert.equal(pay(S, SEP).dailyRate, 1400);
+    assert.equal(pay(S, OCT).basic, 48000);
+    assert.equal(pay(S, OCT).dailyRate, 1600);
+    assert.equal(pay(S, '2027-01').basic, 48000);
+  });
+  test('the latest pay change in force wins, whatever order they were entered in', () => {
+    const S = state({ salaryChanges: [{ id: '901', from: '2026-09', basic: 50000, allowance: 1500 }, { id: '901', from: '2026-07', basic: 45000, allowance: 1000 }] });
+    assert.deepEqual([pay(S, '2026-08').basic, pay(S, '2026-08').allowance], [45000, 1000]);
+    assert.deepEqual([pay(S, SEP).basic, pay(S, SEP).allowance], [50000, 1500]);
+  });
+});
+
+describe('Totals', () => {
+  test('locations add up to the company total', () => {
+    const S = state({ staff: [person(), person({ id: '902', location: 'Shop 1', basic: 30000 })], punches: fullMonth().concat(fullMonth({}, { id: '902' })) });
+    const R = E.computeMonth(S, SEP);
+    assert.equal(R.totals.staff, 2);
+    assert.equal(R.totals.net, 78000);
+    assert.equal(R.byLocation.find(l => l.location === 'Factory').net, 45000);
+    assert.equal(R.byLocation.find(l => l.location === 'Shop 1').net, 33000);
+  });
+  test('the year is twelve months, each the same as that month alone', () => {
+    const S = state({ punches: fullMonth() }), Y = E.computeYear(S, '2026');
+    assert.equal(Y.length, 12);
+    assert.deepEqual(Y[8].totals, E.computeMonth(S, SEP).totals);
+  });
+});
+
+/* ---------- reading fingerprint exports ---------- */
+describe('parseStamp', () => {
+  const day = 46287;                               // Excel's number for 22 September 2026
+  for (const [name, input, want] of [
+    ['Excel date serial', day + 29134 / 86400, '2026-09-22T08:05:34'],
+    ['Excel date serial at midnight', day, '2026-09-22T00:00:00'],
+    ['Excel date serial held as text', '46287.5', '2026-09-22T12:00:00'],
+    ['day/month/year', '22/09/2026 08:05:34', '2026-09-22T08:05:34'],
+    ['year-month-day, one-digit hour', '2026-09-22 8:05', '2026-09-22T08:05:00'],
+    ['PM', '22/09/2026 7:10:05 PM', '2026-09-22T19:10:05'],
+    ['12 PM is noon', '22/09/2026 12:15 PM', '2026-09-22T12:15:00'],
+    ['12 AM is midnight', '22/09/2026 12:15 AM', '2026-09-22T00:15:00']
+  ]) test(name, () => assert.equal(E.parseStamp(input), want));
+  for (const bad of ['', null, 'hello', '22/09/2026', '22/09/2026 25:00', '40/09/2026 08:00', 12])
+    test(`unreadable: ${JSON.stringify(bad)}`, () => assert.equal(E.parseStamp(bad), null));
+});
+
+describe('readPunchRows', () => {
+  test('finds the columns from a header row with "No." and "Date/Time"', () => {
+    const got = E.readPunchRows([['Date/Time', 'Name', 'Door', 'No.'], ['22/09/2026 08:05:34', 'Test Person', 'Main', '901'], [46287.75, 'Test Person', 'Main', 901]]);
+    assert.deepEqual(got.punches, [['901', '2026-09-22T08:05:34'], ['901', '2026-09-22T18:00:00']]);
+    assert.deepEqual(got.bad, []);
+    assert.deepEqual({ ...got.names }, { 901: 'Test Person' });
+  });
+  test('reads plain ID and date rows with no header', () => {
+    assert.deepEqual(E.readPunchRows([['901', '2026-09-22 8:05']]).punches, [['901', '2026-09-22T08:05:00']]);
+  });
+  test('reads a date and a time in separate columns', () => {
+    assert.deepEqual(E.readPunchRows([['Dept', 'Name', 'No.', 'Date', 'Time'], ['X', 'Test Person', '901', '22/09/2026', '08:05']]).punches, [['901', '2026-09-22T08:05:00']]);
+  });
+  test('reports rows with no ID or an unreadable date, and keeps the rest', () => {
+    const got = E.readPunchRows([['Dept', 'Name', 'No.', 'Date/Time'], ['X', 'A', '', '22/09/2026 08:05'], ['X', 'B', '902', 'not a date'], ['', '', '', ''], ['X', 'C', '903', '22/09/2026 08:07']]);
+    assert.deepEqual(got.bad, [2, 3]);             // row numbers as seen in the spreadsheet; the empty row is ignored
+    assert.deepEqual(got.punches, [['903', '2026-09-22T08:07:00']]);
+  });
+  test('treats 0901 and 901.0 as staff 901', () => {
+    assert.deepEqual(E.readPunchRows([['0901', '2026-09-22 8:05'], ['901.0', '2026-09-22 9:05']]).punches.map(p => p[0]), ['901', '901']);
+  });
+});

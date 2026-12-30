@@ -1,0 +1,346 @@
+/* Screen tests: the real pages in a real browser, with a pretend database (fake-db.js).
+   Nothing here can reach the internet. All staff, salaries, punches and logins are invented. */
+'use strict';
+const { test: base, expect } = require('@playwright/test');
+const fs = require('fs'), path = require('path');
+const XLSX = require('xlsx');
+const E = require('../engine.js');
+const { FakeDb, installClient } = require('./fake-db.js');
+
+const ROOT = path.join(__dirname, '..'), SITE = 'http://localhost/';
+const APP_FILES = { 'index.html': 'text/html', 'engine.js': 'text/javascript', 'db.js': 'text/javascript', 'app.js': 'text/javascript' };
+const EMAIL = 'tester@example.com', PASSWORD = 'made-up-password';
+const SCREENS = ['overview', 'payroll', 'payslip', 'bank', 'attendance', 'year', 'punches', 'calendar', 'leave', 'advances', 'adjustments', 'staff', 'loans', 'pay-changes', 'setup'];
+
+/* ---------- made-up starting data ---------- */
+function startingRows() {
+  const staff = (id, name, o) => ({ id, name, location: 'Factory', category: 'Company', shift: 'S1', basic: 42000, allowance: null, joined: null, bank: 'Test Bank', branch: 'Main', account: '000' + id, active: true, ...o });
+  const punches = [], days = (id, ym, n, tin, tout) => { for (let d = 1; d <= n; d++) for (const t of [tin, tout]) punches.push({ staff_id: id, punched_at: `${ym}-${E.pad(d)}T${t}:00` }); };
+  days('901', '2026-09', 30, '09:00', '19:40'); days('902', '2026-09', 28, '09:22', '19:00'); days('901', '2026-08', 3, '09:00', '19:00');
+  punches.push({ staff_id: '902', punched_at: '2026-09-29T09:00:00' });       // a missing punch
+  return {
+    app_users: [{ user_id: 'user-1' }],
+    staff: [staff('901', 'Test Person One', { allowance: 2000 }), staff('902', 'Test Person Two', { category: 'Office', location: 'Shop 1', basic: 36000 })],
+    punches,
+    advances: [{ id: 'adv-1', date: '2026-09-10', staff_id: '901', amount: 5000, paid_by: 'Cash', note: null }],
+    loans: [{ id: 'loan-1', loan_no: 'T1', staff_id: '901', loan_date: '2026-08-01', amount: 30000, instalment: 5000, first_month: '2026-08', extra_repaid: null }]
+  };
+}
+
+/* ---------- set-up shared by every test ---------- */
+const test = base.extend({
+  db: async ({}, use) => {
+    const db = new FakeDb(startingRows());
+    db.logins[EMAIL] = { password: PASSWORD, id: 'user-1' };
+    db.logins['stranger@example.com'] = { password: PASSWORD, id: 'user-2' };  // can sign in, but is not in app_users
+    await use(db);
+  },
+  page: async ({ page, db }, use) => {
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.clock.setFixedTime(new Date('2026-09-30T10:00:00'));             // so the app opens on September 2026
+    await page.exposeFunction('__fakeDb', (kind, ...args) => db[kind](...args));
+    await page.addInitScript(installClient);
+    /* the app's own files come from disk, SheetJS from the tests folder; every other address is blocked */
+    await page.route('**/*', route => {
+      const url = route.request().url(), file = url.startsWith(SITE) ? url.slice(SITE.length).split(/[?#]/)[0] || 'index.html' : '';
+      if (file === 'config.js') return route.fulfill({ contentType: 'text/javascript', body: 'window.PAYROLL_CONFIG = {};' });
+      if (APP_FILES[file]) return route.fulfill({ contentType: APP_FILES[file], body: fs.readFileSync(path.join(ROOT, file)) });
+      if (/\/xlsx\.full\.min\.js$/.test(url)) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(require.resolve('xlsx/dist/xlsx.full.min.js')) });
+      return route.abort();
+    });
+    await use(page);
+    expect(errors, 'uncaught page errors').toEqual([]);
+  }
+});
+
+const main = page => page.locator('#main');
+const title = page => main(page).locator('h1');
+const saved = page => expect(page.locator('#save-note')).toHaveText('Saved to database');
+const show = async (page, screen) => { await page.locator(`#nav a[href="#${screen}"]`).click(); await expect(page.locator(`#nav a[href="#${screen}"]`)).toHaveAttribute('aria-current', 'page'); };
+async function signIn(page, email = EMAIL, password = PASSWORD) {
+  await page.locator('#login-email').fill(email);
+  await page.locator('#login-password').fill(password);
+  await page.locator('#login-go').click();
+}
+async function open(page, screen) {
+  await page.goto(SITE);
+  await signIn(page);
+  await expect(title(page)).toHaveText('Overview');
+  if (screen) await show(page, screen);
+}
+/* type into a box, or pick from a list, then leave it: that is when the app saves */
+async function enter(page, id, value) {
+  const el = page.locator('#' + id);
+  if (await el.evaluate(e => e.tagName) === 'SELECT') await el.selectOption(String(value));
+  else { await el.fill(String(value)); await el.blur(); }
+}
+const punchCount = (db, ym) => db.tables.punches.filter(p => p.punched_at.startsWith(ym)).length;
+
+/* ---------- signing in ---------- */
+test('wrong password shows an error; the right one opens the Overview', async ({ page }) => {
+  await page.goto(SITE);
+  await signIn(page, EMAIL, 'wrong');
+  await expect(main(page)).toContainText('Wrong email or password.');
+  await expect(page.locator('#login')).toBeVisible();
+  await signIn(page);
+  await expect(title(page)).toHaveText('Overview');
+  await expect(page.locator('#bar-month')).toContainText('September 2026');
+});
+
+test('a login that is not in app_users is refused', async ({ page, db }) => {
+  await page.goto(SITE);
+  await signIn(page, 'stranger@example.com');
+  await expect(main(page)).toContainText('not on the payroll\'s allowed list');
+  await expect(page.locator('#login')).toBeVisible();
+  await expect(page.locator('#nav a')).toHaveCount(0);
+  expect(db.session).toBeNull();
+});
+
+test('sign out returns to the sign-in box, and stays signed out', async ({ page, db }) => {
+  await open(page, 'setup');
+  await page.locator('[data-act="sign-out"]').click();
+  await expect(page.locator('#login')).toBeVisible();
+  await expect(page.locator('#nav a')).toHaveCount(0);
+  expect(db.session).toBeNull();
+  await page.reload();
+  await expect(page.locator('#login')).toBeVisible();
+});
+
+/* ---------- importing punches ---------- */
+test('pasted punches are imported once, and new IDs become staff with their names', async ({ page, db }) => {
+  await open(page, 'punches');
+  const before = db.tables.punches.length;
+  const rows = ['Dept\tName\tNo.\tDate/Time', 'X\tNew Person Three\t903\t22/09/2026 08:55:10', 'X\tNew Person Three\t903\t22/09/2026 19:05:00', 'X\tNew Person Four\t904\t22/09/2026 08:58:00'].join('\n');
+  const paste = async () => { await page.locator('#punch-paste').fill(rows); await page.locator('[data-act="paste-import"]').click(); };
+
+  await paste();
+  await expect(main(page)).toContainText('Added 3 punches');
+  await expect(main(page)).toContainText('903, 904');
+  await saved(page);
+  expect(db.tables.punches).toHaveLength(before + 3);
+  expect(db.tables.punches).toContainEqual({ staff_id: '903', punched_at: '2026-09-22T08:55:10' });
+
+  await page.locator('[data-act="add-unknown"]').click();
+  await expect(title(page)).toHaveText('Staff');
+  await expect(page.locator('#staff-2-name')).toHaveValue('New Person Three');
+  await saved(page);
+  expect(db.tables.staff.slice(2).map(s => [s.id, s.name])).toEqual([['903', 'New Person Three'], ['904', 'New Person Four']]);
+
+  await show(page, 'punches');
+  await paste();
+  await expect(main(page)).toContainText('No new punches');
+  await expect(main(page)).toContainText('Skipped 3 already stored');
+  await saved(page);
+  expect(db.tables.punches).toHaveLength(before + 3);
+  expect(db.tables.staff).toHaveLength(4);
+});
+
+test('an Excel file can be imported, and unreadable rows are reported', async ({ page, db }) => {
+  await open(page, 'punches');
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Dept', 'Name', 'No.', 'Date/Time'], ['X', 'Test Person Two', 902, 46294.75], ['X', 'Test Person Two', 902, 'unreadable']]), 'Sheet1');
+  await page.locator('#punch-file').setInputFiles({ name: 'made-up.xlsx', mimeType: 'application/octet-stream', buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) });
+  await expect(main(page)).toContainText('Added 1 punches from made-up.xlsx');
+  await expect(main(page)).toContainText('1 rows had no staff number or no readable date and were left out (rows 3)');
+  await saved(page);
+  expect(db.tables.punches).toContainEqual({ staff_id: '902', punched_at: '2026-09-29T18:00:00' });
+});
+
+/* ---------- staff ---------- */
+test('staff salary, shift, location and category are saved and survive a reload', async ({ page, db }) => {
+  await open(page, 'staff');
+  const values = { basic: 45500, shift: 'S4', location: 'Warehouse', category: 'Office' };
+  for (const k in values) { await enter(page, 'staff-0-' + k, values[k]); await saved(page); }
+  await expect.poll(() => db.tables.staff.find(s => s.id === '901')).toMatchObject(values);
+  expect(db.tables.staff.find(s => s.id === '902')).toMatchObject({ basic: 36000, shift: 'S1', location: 'Shop 1' });
+  await page.reload();
+  for (const k in values) await expect(page.locator('#staff-0-' + k)).toHaveValue(String(values[k]));
+});
+
+/* ---------- the editable lists ---------- */
+const LISTS = [
+  { name: 'daysOff', screen: 'calendar', table: 'days_off', add: { date: '2026-09-06', applies: 'Factory', reason: 'Test' }, row: { date: '2026-09-06', applies_to: 'Factory', reason: 'Test' }, edit: ['applies', 'Office', 'applies_to', 'Office'] },
+  { name: 'poya', screen: 'calendar', table: 'poya_days', add: { date: '2026-09-26', name: 'Test Poya' }, row: { date: '2026-09-26', name: 'Test Poya' }, edit: ['name', 'Changed', 'name', 'Changed'] },
+  { name: 'earlyDays', screen: 'calendar', table: 'early_days', add: { date: '2026-09-08', applies: 'Factory' }, row: { date: '2026-09-08', applies_to: 'Factory' }, edit: ['applies', 'All', 'applies_to', 'All'] },
+  { name: 'lateApprovals', screen: 'calendar', table: 'late_approvals', add: { id: '902', date: '2026-09-08', note: 'Test' }, row: { staff_id: '902', date: '2026-09-08', note: 'Test' }, edit: ['date', '2026-09-09', 'date', '2026-09-09'] },
+  { name: 'leave', screen: 'leave', table: 'leave_taken', add: { id: '902', date: '2026-09-30', days: 1, note: 'Test' }, row: { staff_id: '902', date: '2026-09-30', days: 1, note: 'Test' }, edit: ['days', 2, 'days', 2] },
+  { name: 'advances', screen: 'advances', table: 'advances', add: { date: '2026-09-12', id: '902', amount: 1500, paidBy: 'Bank', note: 'Test' }, row: { date: '2026-09-12', staff_id: '902', amount: 1500, paid_by: 'Bank', note: 'Test' }, edit: ['amount', 1750, 'amount', 1750] },
+  { name: 'adjustments', screen: 'adjustments', table: 'adjustments', add: { month: '2026-09', id: '902', absentOverride: 0, otAdj: -1.5, incentive: 500, otherDed: 250, remarks: 'Test' }, row: { month: '2026-09', staff_id: '902', absent_override: 0, ot_adj: -1.5, incentive: 500, other_deduction: 250, remarks: 'Test' }, edit: ['incentive', 750, 'incentive', 750] },
+  { name: 'loans', screen: 'loans', table: 'loans', add: { no: 'T2', id: '902', date: '2026-09-01', amount: 12000, instalment: 4000, first: '2026-09', extra: 1000 }, row: { loan_no: 'T2', staff_id: '902', loan_date: '2026-09-01', amount: 12000, instalment: 4000, first_month: '2026-09', extra_repaid: 1000 }, edit: ['instalment', 3000, 'instalment', 3000] },
+  { name: 'salaryChanges', screen: 'pay-changes', table: 'salary_changes', add: { id: '902', from: '2026-10', basic: 39000, allowance: 1000, note: 'Test' }, row: { staff_id: '902', from_month: '2026-10', basic: 39000, allowance: 1000, note: 'Test' }, edit: ['basic', 39500, 'basic', 39500] }
+];
+for (const L of LISTS) test(`${L.name}: add, edit, delete and undo`, async ({ page, db }) => {
+  await open(page, L.screen);
+  const others = db.tables[L.table].map(r => r.id), i = others.length;
+  const mine = () => db.tables[L.table].filter(r => !others.includes(r.id));
+  const [field, value, column, stored] = L.edit, box = page.locator(`#${L.name}-${i}-${field}`);
+
+  for (const k in L.add) await enter(page, `add-${L.name}-${k}`, L.add[k]);
+  await page.locator(`button[form="add-${L.name}"]`).click();
+  for (const k in L.add) await expect(page.locator(`#${L.name}-${i}-${k}`)).toHaveValue(String(L.add[k]));
+  await saved(page);
+  expect(mine()).toEqual([{ id: expect.any(String), ...L.row }]);
+
+  await enter(page, `${L.name}-${i}-${field}`, value);
+  await saved(page);
+  const edited = { ...L.row, id: mine()[0].id, [column]: stored };
+  expect(mine()).toEqual([edited]);
+
+  await page.locator(`[data-act="del"][data-list="${L.name}"][data-i="${i}"]`).click();
+  await expect(box).toHaveCount(0);
+  await saved(page);
+  expect(mine()).toEqual([]);
+
+  await page.locator('#toast-undo').click();
+  await expect(box).toHaveValue(String(value));
+  await saved(page);
+  expect(mine()).toEqual([edited]);
+  expect(db.tables[L.table]).toHaveLength(i + 1);
+});
+
+/* ---------- results screens ---------- */
+/* the same data, handed straight to the pay rules */
+function sameDataForEngine(db) {
+  const t = db.tables;
+  return {
+    settings: { otRate: 150, leaveBonus: 3000, rateDays: 30, otBlock: 30, lateGrace: 15, lateBlock: 30, shortMax: 120, freeShort: 2, freeHalf: 1, sunHours: 5, alOffice: 8, alCompany: 24, underHalfDays: 1 },
+    locations: ['Factory', 'Shop 1', 'Shop 2', 'Warehouse'],
+    shifts: [{ code: 'S1', name: 'x', start: '09:00', end: '19:00', allowance: '', sunRule: '5hr' }],
+    staff: t.staff, punches: t.punches.map(p => [p.staff_id, p.punched_at]),
+    advances: t.advances.map(a => ({ id: a.staff_id, date: a.date, amount: a.amount })),
+    loans: t.loans.map(l => ({ id: l.staff_id, amount: l.amount, instalment: l.instalment, first: l.first_month, extra: l.extra_repaid })),
+    daysOff: [], poya: [], earlyDays: [], lateApprovals: [], leave: [], adjustments: [], salaryChanges: []
+  };
+}
+const lkr = n => Math.round(n).toLocaleString('en-US');
+
+test('results screens show the same pay as the pay rules', async ({ page, db }) => {
+  const R = E.computeMonth(sameDataForEngine(db), '2026-09'), one = R.rows[0], two = R.rows[1];
+  expect(one.net).toBeGreaterThan(0);
+  expect(one.net).not.toBe(two.net);
+  await open(page, 'payroll');
+  await expect(title(page)).toHaveText('Payroll');
+  await expect(main(page).locator('tr[data-id="901"] td.net')).toHaveText(lkr(one.net));
+  await expect(main(page).locator('tr.tot td').last()).toHaveText(lkr(R.totals.net));
+
+  await main(page).locator('tr[data-id="902"]').click();
+  await expect(title(page)).toHaveText('Payslip');
+  await expect(main(page).locator('.netbox b')).toHaveText('LKR ' + lkr(two.net));
+  await page.locator('#slip-staff').selectOption('901');
+  await expect(main(page).locator('.netbox b')).toHaveText('LKR ' + lkr(one.net));
+  await expect(main(page).locator('.slip')).toContainText('Test Person One');
+
+  await show(page, 'bank');
+  await expect(title(page)).toHaveText('Bank list');
+  await expect(main(page).locator('tbody tr').first()).toContainText('000901');
+  await expect(main(page).locator('tbody tr').first().locator('td.net')).toHaveText(lkr(one.net));
+
+  await show(page, 'attendance');
+  await expect(title(page)).toHaveText('Attendance');
+  await expect(main(page)).toContainText('1 to check');
+  await expect(main(page).locator('tr[data-id="901"]')).toContainText('Test Person One');
+
+  await show(page, 'year');
+  await expect(main(page).locator('table')).toHaveCount(2);
+  await expect(title(page)).toHaveText('Year 2026');
+  const cells = main(page).locator('table').nth(1).locator('tbody tr').first().locator('td');
+  await expect(cells.nth(9)).toHaveText(lkr(one.net));                         // name, then January to December
+  await expect(cells.nth(1)).toHaveText('·');
+});
+
+test('the default rates and shifts are the agreed ones', async ({ page }) => {
+  await open(page, 'setup');
+  const agreed = { otRate: 150, leaveBonus: 3000, rateDays: 30, alOffice: 8, alCompany: 24, otBlock: 30, lateGrace: 15, lateBlock: 30, shortMax: 120, freeShort: 2, freeHalf: 1, underHalfDays: 1, sunHours: 5 };
+  for (const k in agreed) await expect(page.locator('#set-' + k)).toHaveValue(String(agreed[k]));
+  const shifts = [['09:00', '19:00', '5hr'], ['09:00', '19:30', '5hr'], ['07:30', '16:30', 'off'], ['07:30', '18:00', '5hr'], ['09:00', '18:00', 'off']];
+  for (const [i, s] of shifts.entries()) for (const [j, k] of ['start', 'end', 'sunRule'].entries()) await expect(page.locator(`#shift-${i}-${k}`)).toHaveValue(s[j]);
+});
+
+/* ---------- months ---------- */
+test('changing month loads that month\'s punches', async ({ page, db }) => {
+  await open(page, 'punches');
+  await page.locator('#punch-who').selectOption('901');
+  const list = main(page).locator('[data-act="del-punch"]');
+  await expect(list).toHaveCount(60);
+  const askedFor = ym => db.log.some(q => q.table === 'punches' && !q.head && q.filters.some(f => f[0] === 'gte' && f[2].startsWith(ym)));
+  expect(askedFor('2026-08')).toBe(false);
+  await page.locator('#m-prev').click();
+  await expect(page.locator('#bar-month')).toContainText('August 2026');
+  await expect(list).toHaveCount(6);
+  expect(askedFor('2026-08')).toBe(true);
+  await page.locator('#m-month').selectOption('09');
+  await expect(list).toHaveCount(60);
+  expect(db.tables.punches).toHaveLength(123);                                 // looking changes nothing: 60 + 57 + 6
+});
+
+test('a month with more than 1000 punches is loaded in full', async ({ page, db }) => {
+  for (let d = 1; d <= 30; d++) for (let m = 0; m < 40; m++) db.tables.punches.push({ staff_id: '902', punched_at: `2026-07-${E.pad(d)}T10:${E.pad(m)}:00` });
+  await open(page, 'punches');
+  await page.locator('#punch-who').selectOption('902');
+  await page.locator('#m-month').selectOption('07');
+  await expect(main(page).locator('[data-act="del-punch"]')).toHaveCount(1200);
+});
+
+test('deleting a month\'s punches removes them, and Undo restores them', async ({ page, db }) => {
+  await open(page, 'punches');
+  const before = db.tables.punches.map(p => p.staff_id + p.punched_at).sort();
+  const button = main(page).locator('[data-act="del-month"][data-ym="2026-09"]');
+  await button.click();
+  await expect(button).toHaveText('Click again to delete');
+  expect(punchCount(db, '2026-09')).toBe(117);                                 // one click alone deletes nothing
+  await button.click();
+  await expect(page.locator('#toast')).toContainText('Deleted the punches for September 2026.');
+  await saved(page);
+  expect(punchCount(db, '2026-09')).toBe(0);
+  expect(punchCount(db, '2026-08')).toBe(6);
+  await expect(button).toHaveCount(0);
+  await expect(main(page)).toContainText('No punches this month.');
+
+  await page.locator('#toast-undo').click();
+  await expect(button).toBeVisible();
+  await saved(page);
+  expect(db.tables.punches.map(p => p.staff_id + p.punched_at).sort()).toEqual(before);
+});
+
+/* ---------- when saving fails ---------- */
+test('a failed save says so, and Try again saves it', async ({ page, db }) => {
+  await open(page, 'staff');
+  db.failWrites = 'made-up connection problem';
+  await enter(page, 'staff-0-basic', 47000);
+  await expect(page.locator('#save-note')).toContainText('Not saved: made-up connection problem');
+  expect(db.tables.staff[0].basic).toBe(42000);
+  await page.locator('#retry-save').click();                                   // still broken
+  await expect(page.locator('#save-note')).toContainText('Not saved');
+  db.failWrites = '';
+  await page.locator('#retry-save').click();
+  await saved(page);
+  expect(db.tables.staff[0].basic).toBe(47000);
+});
+
+test('a punch that failed to save is saved by Try again', async ({ page, db }) => {
+  await open(page, 'attendance');
+  db.failWrites = 'made-up connection problem';
+  await page.locator('#fix-0').fill('19:00');
+  await main(page).locator('[data-act="fix"]').first().click();
+  await expect(page.locator('#save-note')).toContainText('Not saved');
+  db.failWrites = '';
+  await page.locator('#retry-save').click();
+  await saved(page);
+  expect(db.tables.punches).toContainEqual({ staff_id: '902', punched_at: '2026-09-29T19:00:00' });
+});
+
+/* ---------- phone ---------- */
+test('no sideways page scroll at 400 px wide', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  const tooWide = () => page.evaluate(() => [document.documentElement, document.body, document.getElementById('main')].filter(e => e.scrollWidth > e.clientWidth).map(e => `${e.id || e.tagName} ${e.scrollWidth} > ${e.clientWidth}`));
+  await page.goto(SITE);
+  await expect(page.locator('#login')).toBeVisible();
+  expect(await tooWide(), 'sign-in').toEqual([]);
+  await signIn(page);
+  for (const s of SCREENS) {
+    await show(page, s);
+    if (s === 'year') await expect(main(page).locator('table')).toHaveCount(2);
+    expect.soft(await tooWide(), s).toEqual([]);
+  }
+});
