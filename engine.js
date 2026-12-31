@@ -157,7 +157,9 @@
         const short = leftEarly == null ? null : leftEarly + ((informed && late > st.lateGrace) ? late : 0);
         let type = '';
         if (short && !dayOff) type = short <= st.shortMax ? 'Short leave' : ((tout - tin) >= (end - start) / 2 ? 'Half day' : 'Under half day');
-        const charged = (cnt >= 2 && !informed && !dayOff && late != null && late > st.lateGrace) ? Math.ceil((late - st.lateGrace) / st.lateBlock) * st.lateBlock : 0;
+        /* a day's only punch is an arrival if it comes before the middle of the day's shift, otherwise a leaving punch */
+        const arrived = cnt >= 2 || (cnt === 1 && start != null && tin < start + (sunPoya ? st.sunHours : shiftHours) * 3600 / 2);
+        const charged = (arrived && !informed && !dayOff && late != null && late > st.lateGrace) ? Math.ceil((late - st.lateGrace) / st.lateBlock) * st.lateBlock : 0;
         let extra = 0;
         if (type === 'Short leave') { nShort++; if (nShort > st.freeShort) extra = short; }
         if (type === 'Half day') { nHalf++; if (nHalf > st.freeHalf) extra = short; }

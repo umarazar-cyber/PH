@@ -113,15 +113,49 @@ describe('Lateness', () => {
     assert.equal(d.charged, charged);
   });
 
-  for (const only of ['09:22', '19:00']) test(`a day whose only punch is ${only} has no late charge until the other time is added`, () => {
-    const r = pay(state({ punches: fullMonth({ 8: [only] }) }));
-    assert.equal(r.days[7].check, 'Missing punch');
-    assert.equal(r.lateMin, 0);
-    assert.equal(r.att.lateDays, 0);
-    assert.equal(r.net, 45000);
-    const fixed = pay(state({ punches: fullMonth({ 8: ['09:22', '19:00'] }) }));
-    assert.equal(fixed.lateMin, 30);
-    assert.equal(fixed.lateDed, 70);
+  describe('a day with only one punch', () => {
+    const single = (time, extra = {}, who = {}, d = 8) => oneDay(d, [time], extra, who);
+    for (const [time, late, charged] of [['10:00', 60, 60], ['09:10', 10, 0], ['09:15', 15, 0], ['09:16', 16, 30], ['13:59', 299, 300]])
+      test(`${time} is before the midpoint, so it is an arrival: ${charged} charged`, () => {
+        const day = single(time);
+        assert.equal(day.late, late);
+        assert.equal(day.charged, charged);
+      });
+    for (const time of ['14:00', '14:01', '19:05']) test(`${time} is at or after the midpoint, so it is a leaving punch: nothing charged`, () => assert.equal(single(time).charged, 0));
+    test('nothing if the lateness was informed', () => assert.equal(single('10:00', { lateApprovals: [{ id: '901', date: date(8) }] }).charged, 0));
+    test('nothing on a day off', () => {
+      assert.equal(single('10:00', { daysOff: [{ date: date(8), applies: 'All' }] }).charged, 0);
+      assert.equal(single('09:00', {}, { shift: 'S3' }, 6).charged, 0);          // S3 has Sundays off
+    });
+    test('the midpoint follows the hours of the shift', () => {
+      const at = (shift, time) => single(time, {}, { shift }).charged > 0;
+      for (const [shift, before, mid] of [['S1', '13:59', '14:00'], ['S2', '14:14', '14:15'], ['S3', '11:59', '12:00'], ['S4', '12:44', '12:45'], ['S5', '13:29', '13:30']])
+        assert.deepEqual([at(shift, before), at(shift, mid)], [true, false], shift);
+    });
+    test('on Sundays and Poya days the midpoint is that of the 5 hour day', () => {
+      const poya = [{ date: date(8) }];
+      assert.deepEqual([single('11:29', {}, {}, 6).charged, single('11:30', {}, {}, 6).charged], [150, 0]);
+      assert.deepEqual([single('11:29', { poya }).charged, single('11:30', { poya }).charged], [150, 0]);
+    });
+    test('taps within 5 minutes are one punch, judged by the first', () => {
+      assert.equal(oneDay(8, ['10:00', '10:03']).charged, 60);
+      assert.equal(oneDay(8, ['19:00', '19:03']).charged, 0);
+    });
+    test('leaving after midnight is a leaving punch', () => {
+      const r = pay(state({ punches: punch(9, ['00:30']) }));
+      assert.equal(r.days[7].check, 'Missing punch');
+      assert.equal(r.days[7].charged, 0);
+    });
+    test('worked example: 10:00 costs 140; the day is still flagged, present, and has no overtime or short leave', () => {
+      const r = pay(state({ punches: fullMonth({ 8: ['10:00'] }) })), day = r.days[7];
+      assert.equal(r.lateMin, 60);
+      assert.equal(r.lateDed, 140);
+      assert.equal(r.net, 44860);
+      assert.equal(r.bonus, 3000);
+      assert.equal(r.absent, 0);
+      assert.deepEqual([day.check, day.ot, day.type, day.short], ['Missing punch', 0, '', null]);
+      assert.equal(pay(state({ punches: fullMonth({ 8: ['10:00', '19:00'] }) })).net, 44860);   // adding the leaving time changes nothing
+    });
   });
   test('a double tap on leaving, with no other punch, has no late charge', () => {
     const r = pay(state({ punches: fullMonth({ 8: ['19:00', '19:02'] }) }));
