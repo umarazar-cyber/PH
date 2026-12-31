@@ -6,6 +6,8 @@ const KEYS = {
   days_off: ['id'], poya_days: ['id'], early_days: ['id'], late_approvals: ['id'], leave_taken: ['id'],
   advances: ['id'], adjustments: ['id'], loans: ['id'], salary_changes: ['id']
 };
+/* tables whose staff_id must belong to someone in staff. The real database may be looser; the app should pass either way. */
+const NEED_STAFF = ['late_approvals', 'leave_taken', 'advances', 'adjustments', 'loans', 'salary_changes'];
 const copy = x => JSON.parse(JSON.stringify(x));
 
 class FakeDb {
@@ -71,9 +73,14 @@ class FakeDb {
     if (!allowed) return { data: null, error: { message: 'new row violates row-level security policy' } };
     if (q.op === 'delete') {
       if (!q.filters.length) return { data: null, error: { message: 'DELETE requires a WHERE clause' } };
+      if (q.table === 'staff') {
+        const going = rows.filter(match).map(r => r.id), used = NEED_STAFF.find(t => this.tables[t].some(r => going.includes(r.staff_id)));
+        if (used) return { data: null, error: { message: 'staff is still referenced from ' + used } };
+      }
       this.tables[q.table] = rows.filter(r => !match(r));
       return { data: null, error: null };
     }
+    if (NEED_STAFF.includes(q.table) && q.rows.some(r => !this.tables.staff.some(s => s.id === r.staff_id))) return { data: null, error: { message: q.table + ' has a staff_id that is not in staff' } };
     const on = q.onConflict ? q.onConflict.split(',') : keys, id = r => JSON.stringify(on.map(k => String(r[k])));
     const at = new Map(rows.map((r, i) => [id(r), i]));
     for (const r of q.rows) {

@@ -41,11 +41,12 @@
   const listRow = (map, r) => { const o = { id: r._id }; for (const k in map) o[map[k]] = nul(r[k]); if ('days' in map && o.days == null) o.days = 1; return o; };
   const settingsRow = S => ({ id: 1, data: Object.assign({}, S.settings, { locations: S.locations }) });
 
-  async function syncTable(table, pk, rows) {
+  /* keepOld: leave deleting removed rows to a later call */
+  async function syncTable(table, pk, rows, keepOld) {
     const prev = snap[table] || new Map(), now = new Map(rows.map(r => [String(r[pk]), JSON.stringify(r)]));
     const ups = [], dels = [];
     for (const [k, j] of now) if (prev.get(k) !== j) ups.push(JSON.parse(j));
-    for (const k of prev.keys()) if (!now.has(k)) dels.push(k);
+    for (const k of prev.keys()) if (!now.has(k)) { if (keepOld) now.set(k, prev.get(k)); else dels.push(k); }
     for (let i = 0; i < dels.length; i += 200) await ok(sb.from(table).delete().in(pk, dels.slice(i, i + 200)));
     for (let i = 0; i < ups.length; i += 500) await ok(sb.from(table).upsert(ups.slice(i, i + 500)));
     snap[table] = now;
@@ -53,7 +54,8 @@
   async function push(S) {
     await syncTable('settings', 'id', [settingsRow(S)]);
     await syncTable('shifts', 'code', S.shifts.map(shiftRow));
-    await syncTable('staff', 'id', S.staff.filter(s => s.id !== '' && s.id != null).map(staffRow));
+    const staff = S.staff.filter(s => s.id !== '' && s.id != null).map(staffRow);
+    await syncTable('staff', 'id', staff, true);     // after an ID change the old row goes last, once nothing points to it
     for (const name in LISTS) {
       const [table, map] = LISTS[name];
       S[name].forEach(r => { if (!r._id) r._id = uuid(); });
@@ -63,21 +65,23 @@
       dirtyPunches = false;                           // cleared first: a change made while this save runs sets it again
       try { await pushPunches(S); } catch (e) { dirtyPunches = true; throw e; }
     }
+    await syncTable('staff', 'id', staff);
   }
   async function pushPunches(S) {
     const now = new Set(S.punches.map(p => p[0] + '|' + p[1])), adds = [], dels = {};
     const row = k => { const i = k.lastIndexOf('|'); return { staff_id: k.slice(0, i), punched_at: k.slice(i + 1) }; };
     for (const k of now) if (!punchKeys.has(k)) adds.push(k);
     for (const k of punchKeys) if (!now.has(k)) { const r = row(k); (dels[r.staff_id] = dels[r.staff_id] || []).push(k); }
-    for (const id in dels) for (let i = 0; i < dels[id].length; i += 100) {
-      const part = dels[id].slice(i, i + 100);
-      await ok(sb.from('punches').delete().eq('staff_id', id).in('punched_at', part.map(k => row(k).punched_at)));
-      part.forEach(k => punchKeys.delete(k));
-    }
     for (let i = 0; i < adds.length; i += 1000) {
       const part = adds.slice(i, i + 1000);
       await ok(sb.from('punches').upsert(part.map(row), { onConflict: 'staff_id,punched_at', ignoreDuplicates: true }));
       part.forEach(k => punchKeys.add(k));
+    }
+    /* adding comes before deleting, so a dropped connection never leaves a moved punch in neither place */
+    for (const id in dels) for (let i = 0; i < dels[id].length; i += 100) {
+      const part = dels[id].slice(i, i + 100);
+      await ok(sb.from('punches').delete().eq('staff_id', id).in('punched_at', part.map(k => row(k).punched_at)));
+      part.forEach(k => punchKeys.delete(k));
     }
   }
 
@@ -113,6 +117,12 @@
     },
     async loadPunches(ym) {                          // up to 5:00 on the 1st of the next month, which still belongs to this month's last day
       const rows = await all(() => sb.from('punches').select('staff_id,punched_at').gte('punched_at', ym + '-01T00:00:00').lt('punched_at', nextMonth(ym) + '-01T05:00:00').order('punched_at').order('staff_id'));
+      return rows.map(r => [String(r.staff_id), String(r.punched_at).slice(0, 19).replace(' ', 'T')]);
+    },
+    /* every stored punch of one person, whatever the month */
+    async loadPunchesOf(id) {
+      await chain;                                   // let running saves finish, so a punch just deleted does not come back
+      const rows = await all(() => sb.from('punches').select('staff_id,punched_at').eq('staff_id', id).order('punched_at'));
       return rows.map(r => [String(r.staff_id), String(r.punched_at).slice(0, 19).replace(' ', 'T')]);
     },
     async countPunches(year) {

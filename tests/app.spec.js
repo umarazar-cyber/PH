@@ -242,6 +242,102 @@ test('someone who has left and did not work this year is not on the Year screen'
   await expect(main(page)).not.toContainText('Test Person Gone');
 });
 
+/* ---------- changing a staff ID ---------- */
+const snapshot = db => { const t = JSON.parse(JSON.stringify(db.tables)); for (const k in t) t[k].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1); delete t.settings; delete t.shifts; return t; };
+const swapId = (rows, from, to) => { const t = JSON.parse(JSON.stringify(rows).replaceAll(`"${from}"`, `"${to}"`)); for (const k in t) t[k].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1); return t; };
+function moreRows(db) {
+  db.tables.leave_taken.push({ id: 'l1', staff_id: '901', date: '2026-08-04', days: 1, note: null });
+  db.tables.adjustments.push({ id: 'a1', month: '2026-09', staff_id: '901', absent_override: null, ot_adj: null, incentive: 100, other_deduction: null, remarks: null });
+  db.tables.late_approvals.push({ id: 'p1', staff_id: '901', date: '2026-09-03', note: null });
+  db.tables.salary_changes.push({ id: 's1', staff_id: '901', from_month: '2026-09', basic: 43000, allowance: null, note: null });
+  db.tables.days_off.push({ id: 'd1', date: '2026-09-07', applies_to: '901', reason: null }, { id: 'd2', date: '2026-09-14', applies_to: 'All', reason: null });
+}
+
+test('changing a staff ID takes everything with it, in every month, and Undo puts it back', async ({ page, db }) => {
+  moreRows(db);
+  const before = snapshot(db);
+  await open(page, 'payroll');                                                 // only September is loaded
+  const net = id => main(page).locator(`tr[data-id="${id}"] td.net`);
+  const september = await net('901').textContent();
+  await show(page, 'staff');
+  await enter(page, 'staff-0-id', '77');
+  await expect(page.locator('#toast')).toContainText('ID changed from 901 to 77');
+  await saved(page);
+  expect(snapshot(db)).toEqual(swapId(before, '901', '77'));
+  await show(page, 'payroll');
+  await expect(net('77')).toHaveText(september);
+  await page.locator('#m-prev').click();
+  await expect(page.locator('#bar-month')).toContainText('August 2026');
+  await show(page, 'attendance');
+  await expect(main(page).locator('tr[data-id="77"] td').nth(4)).toHaveText('3');   // days present in August
+  await show(page, 'overview');
+  await expect(main(page)).not.toContainText('not in your staff list');
+
+  await page.locator('#toast-undo').click();
+  await saved(page);
+  expect(snapshot(db)).toEqual(before);
+});
+
+test('a new ID that already has punches keeps them, and Undo separates them again', async ({ page, db }) => {
+  db.tables.punches.push({ staff_id: '77', punched_at: '2026-09-01T09:00:00' }, { staff_id: '77', punched_at: '2026-07-01T09:00:00' });   // the first is also a 901 punch
+  const before = snapshot(db), all = before.punches.length;
+  await open(page, 'staff');
+  await enter(page, 'staff-0-id', '77');
+  await expect(page.locator('#toast')).toContainText('ID changed');
+  await saved(page);
+  expect(db.tables.punches).toHaveLength(all - 1);
+  expect(db.tables.punches.filter(p => p.staff_id === '901')).toEqual([]);
+  await page.locator('#toast-undo').click();
+  await saved(page);
+  expect(snapshot(db)).toEqual(before);
+});
+
+test('an ID change that fails to save loses nothing, and Try again finishes it', async ({ page, db }) => {
+  moreRows(db);
+  const before = snapshot(db);
+  await open(page, 'staff');
+  db.failWrites = 'made-up connection problem';
+  await enter(page, 'staff-0-id', '77');
+  await expect(page.locator('#save-note')).toContainText('Not saved');
+  expect(snapshot(db)).toEqual(before);
+  await page.locator('#m-prev').click();                                       // August still has the old ID in the database
+  await expect(page.locator('#bar-month')).toContainText('August 2026');
+  await expect(title(page)).toHaveText('Staff');
+  db.failWrites = '';
+  await page.locator('#retry-save').click();
+  await saved(page);
+  expect(snapshot(db)).toEqual(swapId(before, '901', '77'));
+});
+
+test('a month that is loading during an ID change ends up under the new ID', async ({ page, db }) => {
+  const before = snapshot(db);
+  await open(page, 'staff');
+  await page.evaluate(() => { const real = window.__fakeDb; window.__late = []; window.__fakeDb = async (kind, q) => { const r = await real(kind, q); if (kind === 'query' && q.op === 'select' && q.filters.some(f => f[0] === 'gte' && String(f[2]).startsWith('2026-08'))) await new Promise(go => window.__late.push(go)); return r; }; });
+  await page.evaluate(() => { location.hash = 'year'; });                      // asks for August: answered with the old ID, but arriving late
+  await expect.poll(() => page.evaluate(() => window.__late.length)).toBeGreaterThan(0);
+  await page.evaluate(() => { location.hash = 'staff'; });
+  await enter(page, 'staff-0-id', '77');
+  await expect(page.locator('#toast')).toContainText('ID changed');
+  await saved(page);
+  await page.evaluate(() => { const l = window.__late; window.__late = { push: go => go() }; l.forEach(go => go()); });
+  await page.locator('#m-prev').click();
+  await expect(page.locator('#bar-month')).toContainText('August 2026');
+  await show(page, 'overview');
+  await expect(main(page)).not.toContainText('not in your staff list');
+  await show(page, 'attendance');
+  await expect(main(page).locator('tr[data-id="77"] td').nth(4)).toHaveText('3');
+  expect(snapshot(db)).toEqual(swapId(before, '901', '77'));
+});
+
+test('an ID that someone else has is refused', async ({ page, db }) => {
+  const before = snapshot(db);
+  await open(page, 'staff');
+  await enter(page, 'staff-0-id', '902');
+  await expect(page.locator('#toast')).toContainText('ID 902 is already used.');
+  await expect(page.locator('#staff-0-id')).toHaveValue('901');
+  expect(snapshot(db)).toEqual(before);
+});
+
 /* ---------- the editable lists ---------- */
 const LISTS = [
   { name: 'daysOff', screen: 'calendar', table: 'days_off', add: { date: '2026-09-06', applies: 'Factory', reason: 'Test' }, row: { date: '2026-09-06', applies_to: 'Factory', reason: 'Test' }, edit: ['applies', 'Office', 'applies_to', 'Office'] },

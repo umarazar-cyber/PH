@@ -43,9 +43,16 @@
   function refreshCounts() { if (!DB) return; DB.countPunches(S.month.slice(0, 4)).then(c => { dbCounts = c; if (view === 'punches') render(); }, () => { }); }
   async function ensureMonths(list) {
     const need = list.filter(m => !loaded.has(m)); if (!need.length) return;
-    const got = await Promise.all(need.map(m => DB.loadPunches(m))), have = new Set(S.punches.map(p => p[0] + '|' + p[1]));
-    got.forEach((rows, i) => { rows.forEach(p => { const k = p[0] + '|' + p[1]; if (!have.has(k)) { have.add(k); S.punches.push(p); } }); DB.notePunches(rows); loaded.add(need[i]); });
-    pIndex = null; cache = {};
+    const got = await Promise.all(need.map(m => DB.loadPunches(m)));
+    mergePunches([].concat(...got)); need.forEach(m => loaded.add(m));
+  }
+  /* punches moved by a staff ID change: old key -> new key, for rows that were read before the change was saved */
+  const moved = new Map(), pkey = p => p[0] + '|' + p[1];
+  const movePunch = (from, to) => { moved.delete(to); moved.set(from, to); };
+  function mergePunches(rows) {
+    const have = new Set(S.punches.map(pkey));
+    rows.forEach(p => { let k = pkey(p); while (moved.has(k)) k = moved.get(k); if (!have.has(k)) { have.add(k); const i = k.lastIndexOf('|'); S.punches.push([k.slice(0, i), k.slice(i + 1)]); } });
+    DB.notePunches(rows); pIndex = null; cache = {};
   }
   const yearMonths = () => Array.from({ length: 12 }, (_, i) => S.month.slice(0, 4) + '-' + E.pad(i + 1));
   function persist(punchesChanged) {
@@ -54,6 +61,30 @@
   }
   /* Undo for a deleted month: put its punches back without dropping any added since */
   function restorePunches(rows) { const have = new Set(S.punches.map(p => p[0] + '|' + p[1])); S.punches = S.punches.concat(rows.filter(p => !have.has(p[0] + '|' + p[1]))); commit(true); }
+  /* a new ID for the same person: everything recorded under the old one goes with it */
+  async function changeStaffId(s, to) {
+    const state = S, from = String(s.id);
+    if (from === to) return;
+    if (DB) { const rows = await DB.loadPunchesOf(from); if (S !== state) return; mergePunches(rows); }
+    if (String(s.id) !== from || S.staff.some(x => x !== s && String(x.id) === to)) { render(); return; }
+    const refs = [];
+    for (const name of ['lateApprovals', 'leave', 'advances', 'adjustments', 'loans', 'salaryChanges']) S[name].forEach(r => { if (String(r.id) === from) refs.push([r, 'id']); });
+    S.daysOff.forEach(r => { if (String(r.applies).trim() === from) refs.push([r, 'applies']); });
+    const had = new Set(S.punches.filter(p => p[0] === to).map(p => p[1])), both = S.punches.filter(p => p[0] === from && had.has(p[1]));
+    s.id = to; delete s.demo; refs.forEach(([r, k]) => r[k] = to);
+    S.punches.forEach(p => { if (p[0] === from) movePunch(pkey(p), to + '|' + p[1]); });
+    S.punches = S.punches.filter(p => !both.includes(p)).map(p => p[0] === from ? [to, p[1]] : p);
+    if (String(sel) === from) sel = to;
+    commit(true);
+    toast('ID changed from ' + from + ' to ' + to + '. Their punches, leave, advances and loans moved too.', () => {
+      if (S !== state) return;
+      s.id = from; refs.forEach(([r, k]) => { if (r[k] === to) r[k] = from; });
+      S.punches = S.punches.map(p => { if (p[0] !== to || had.has(p[1])) return p; movePunch(pkey(p), from + '|' + p[1]); return [from, p[1]]; }).concat(both);
+      both.forEach(p => moved.delete(pkey(p)));
+      if (String(sel) === to) sel = from;
+      commit(true);
+    });
+  }
   function commit(punchesChanged) { cache = {}; if (punchesChanged) pIndex = null; persist(punchesChanged); render(); }
 
   /* ---------- small UI helpers ---------- */
@@ -233,7 +264,7 @@
   V.staff = R => {
     const c = (s, i, k, html) => `<td>${html || `<input type="${k === 'basic' || k === 'allowance' ? 'number' : k === 'joined' ? 'date' : 'text'}" data-staff="${i}" data-k="${k}" id="staff-${i}-${k}" value="${esc(s[k])}" aria-label="${k}">`}</td>`;
     const selc = (s, i, k, list) => c(s, i, k, `<select data-staff="${i}" data-k="${k}" id="staff-${i}-${k}" aria-label="${k}">${opts(list, s[k], '–')}</select>`);
-    return head('Staff', 'Staff ID must be the same number as on the fingerprint machine. Untick Active when someone leaves; they still show in the months where they have punches. For a pay rise, use Pay changes so earlier months keep the old salary.') +
+    return head('Staff', 'Staff ID must be the same number as on the fingerprint machine. If you change it, the person\'s punches, leave, advances and loans move to the new number. Untick Active when someone leaves; they still show in the months where they have punches. For a pay rise, use Pay changes so earlier months keep the old salary.') +
       `<form id="add-staff" class="card row"><b>Add staff</b><input id="add-staff-id" required placeholder="ID" style="width:80px" aria-label="Staff ID"><input id="add-staff-name" required placeholder="Name" aria-label="Name"><button class="btn pri">Add</button></form>
       <div class="tw"><table><thead><tr><th>ID</th><th>Name</th><th>Location</th><th>Category</th><th>Shift</th><th class="n">Basic salary</th><th class="n">Fixed allowance</th><th>Joined</th><th>Bank</th><th>Branch</th><th>Account no</th><th>Active</th></tr></thead><tbody>${S.staff.map((s, i) => `<tr class="${s.active === false ? 'dim' : ''}"><td style="width:70px">${`<input data-staff="${i}" data-k="id" id="staff-${i}-id" value="${esc(s.id)}" aria-label="ID">`}</td><td style="min-width:150px"><div class="row" style="flex-wrap:nowrap"><input data-staff="${i}" data-k="name" id="staff-${i}-name" value="${esc(s.name)}" aria-label="Name">${s.demo ? pill('demo', 'bad') : ''}</div></td>${selc(s, i, 'location', S.locations)}${selc(s, i, 'category', ['Office', 'Company'])}${selc(s, i, 'shift', S.shifts.map(x => [x.code, x.code + ' · ' + x.name]))}${c(s, i, 'basic')}${c(s, i, 'allowance')}${c(s, i, 'joined')}${c(s, i, 'bank')}${c(s, i, 'branch')}${c(s, i, 'account')}<td><input type="checkbox" data-staff="${i}" data-k="active" id="staff-${i}-active" ${s.active === false ? '' : 'checked'} aria-label="Active" style="width:auto"></td></tr>`).join('')}</tbody></table></div>`;
   };
@@ -307,7 +338,7 @@
     else if (d.staff) {
       const s = S.staff[+d.staff], k = d.k;
       if (k === 'active') s.active = t.checked;
-      else if (k === 'id') { const v = t.value.trim(); if (!v || S.staff.some((x, j) => j !== +d.staff && String(x.id) === v)) { toast(v ? 'ID ' + v + ' is already used.' : 'ID cannot be empty.'); render(); return; } s.id = v; }
+      else if (k === 'id') { const v = t.value.trim(); if (!v || S.staff.some((x, j) => j !== +d.staff && String(x.id) === v)) { toast(v ? 'ID ' + v + ' is already used.' : 'ID cannot be empty.'); render(); return; } changeStaffId(s, v).catch(e => { toast('Could not change the ID: ' + (e.message || e)); render(); }); return; }
       else s[k] = (k === 'basic' || k === 'allowance') ? (t.value === '' ? '' : +t.value) : t.value.trim();
       if (k !== 'active' && k !== 'name') delete s.demo;
       commit();
@@ -384,6 +415,7 @@
   async function enter(user) {
     $('main').innerHTML = head('Payroll', 'Loading…');
     if (!(await DB.allowed())) { await DB.signOut(); showLogin('This login is not on the payroll\'s allowed list. Add it to app_users in Supabase.'); return; }
+    moved.clear();
     const base = freshState(), d = await DB.load();
     S = Object.assign(base, d, { settings: Object.assign(base.settings, d.settings || {}) });
     try { const m = localStorage.getItem(KEY + '-month'); if (/^\d{4}-\d{2}$/.test(m)) S.month = m; } catch (e) { }
