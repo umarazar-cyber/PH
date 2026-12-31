@@ -119,6 +119,12 @@
       <div class="tw"><table><thead><tr>${th}</tr></thead><tbody>${addRow}${body}${empty}</tbody></table></div></section>`;
   }
 
+  /* "Applies to" must match something, or the entry would quietly apply to nobody */
+  const appliesTo = () => ['All', 'Office', 'Company'].concat(S.locations);
+  const isOneOf = (names, v) => names.some(n => String(n).trim().toLowerCase() === String(v == null ? '' : v).trim().toLowerCase());
+  const appliesKnown = v => isOneOf(appliesTo().concat(S.staff.map(s => s.id)), v);
+  const appliesError = v => '"' + v + '" is not known. Use ' + appliesTo().join(', ') + ' or a staff ID.';
+
   /* ---------- screens ---------- */
   const V = {};
   function problems(R) {
@@ -126,13 +132,15 @@
     const demo = S.staff.filter(s => s.demo).length;
     const known = new Set(S.staff.map(s => String(s.id))), unknown = new Set();
     for (const p of S.punches) if (!known.has(p[0])) unknown.add(p[0]);
-    return { noSetup, demo, unknown: [...unknown], neg: R.rows.filter(r => r.net < 0), missing: R.totals.missing };
+    const unmatched = S.daysOff.filter(r => !appliesKnown(r.applies)).concat(S.earlyDays.filter(r => !isOneOf(['All'].concat(S.locations), r.applies)));
+    return { unmatched, noSetup, demo, unknown: [...unknown], neg: R.rows.filter(r => r.net < 0), missing: R.totals.missing };
   }
   V.overview = R => {
     const T = R.totals, P = problems(R); let a = '';
     if (!R.monthPunches) a += `<div class="alert bad"><p><b>No fingerprint punches for ${mlabel(R.ym)} yet.</b> Until you import them, everyone counts as absent all month.</p><a class="btn" href="#punches">Import punches</a></div>`;
     else if (+R.lastPunch.slice(8) < R.days) a += `<div class="alert info"><p>Punches for this month run up to <b>${dlabel(R.lastPunch)}</b>. Working days after that with no punches count as absent, so the figures are not final.</p></div>`;
     if (P.noSetup.length) a += `<div class="alert"><p><b>${P.noSetup.length} staff</b> still need a salary, shift, location or category. Their pay shows as zero until you fill these in.</p><a class="btn" href="#staff">Fill in staff</a>${DB ? '' : '<button class="btn" data-act="demo">Fill with demo values to try it</button>'}</div>`;
+    if (P.unmatched.length) a += `<div class="alert bad"><p><b>${P.unmatched.length} days off or early days apply to something not known</b>, so they count for nobody: ${esc(P.unmatched.slice(0, 5).map(r => dlabel(r.date) + ': ' + (r.applies || 'blank')).join(', '))}${P.unmatched.length > 5 ? '…' : ''}. Correct "Applies to" or "Location" in that month.</p><a class="btn" href="#calendar">Correct them</a></div>`;
     if (P.demo) a += `<div class="alert bad"><p><b>${P.demo} staff have demo values</b> (42,000 salary, 9am–7pm shift, Factory). These are made up. Replace them before paying anyone.</p><a class="btn" href="#staff">Edit staff</a><button class="btn" data-act="undemo">Remove demo values</button></div>`;
     if (P.missing) a += `<div class="alert"><p><b>${P.missing} missing punches.</b> Someone punched only once that day, so no overtime or leave could be worked out.</p><a class="btn" href="#attendance">Check them</a></div>`;
     if (P.neg.length) a += `<div class="alert bad"><p><b>${P.neg.length} staff have negative net pay</b>, usually an advance or loan bigger than the month's pay.</p><a class="btn" href="#payroll">See payroll</a></div>`;
@@ -266,7 +274,7 @@
     const y = +S.month.slice(0, 4), years = []; for (let k = y - 3; k <= y + 3; k++) years.push(k);
     $('m-month').innerHTML = opts(MONTHS.map((m, i) => [E.pad(i + 1), m]), S.month.slice(5)); $('m-year').innerHTML = opts(years, y);
     const top = $('main').scrollTop;
-    $('main').innerHTML = (V[view] || V.overview)(R) + `<datalist id="dl-applies">${['All', 'Office', 'Company'].concat(S.locations).map(o => `<option value="${esc(o)}">`).join('')}</datalist>`;
+    $('main').innerHTML = (V[view] || V.overview)(R) + `<datalist id="dl-applies">${appliesTo().map(o => `<option value="${esc(o)}">`).join('')}</datalist>`;
     $('main').scrollTop = top;
     if (fid && $(fid)) { try { $(fid).focus(); } catch (e) { } }
   }
@@ -295,7 +303,7 @@
   $('main').addEventListener('change', ev => {
     if (!S) return;
     const t = ev.target, d = t.dataset;
-    if (d.list) { const c = LISTS[d.list].cols.find(x => x.k === d.k), v = coerce(c.t, t.value); if (c.req && v === '') { toast(c.l + ' cannot be empty.'); render(); return; } S[d.list][+d.i][d.k] = v; commit(); }
+    if (d.list) { const c = LISTS[d.list].cols.find(x => x.k === d.k), v = coerce(c.t, t.value); if (c.req && v === '') { toast(c.l + ' cannot be empty.'); render(); return; } if (c.t === 'applies' && !appliesKnown(v)) { toast(appliesError(v)); render(); return; } S[d.list][+d.i][d.k] = v; commit(); }
     else if (d.staff) {
       const s = S.staff[+d.staff], k = d.k;
       if (k === 'active') s.active = t.checked;
@@ -326,7 +334,7 @@
     if (!S) return;
     if (f.dataset.add) {
       const name = f.dataset.add, L = LISTS[name], r = {};
-      for (const c of L.cols) { const el = $('add-' + name + '-' + c.k); r[c.k] = coerce(c.t, el.value); if (c.t === 'month' && r[c.k] && !/^\d{4}-\d{2}$/.test(r[c.k])) { toast('Write the month like 2026-10.'); return; } }
+      for (const c of L.cols) { const el = $('add-' + name + '-' + c.k); r[c.k] = coerce(c.t, el.value); if (c.t === 'month' && r[c.k] && !/^\d{4}-\d{2}$/.test(r[c.k])) { toast('Write the month like 2026-10.'); return; } if (c.t === 'applies' && !appliesKnown(r[c.k])) { toast(appliesError(r[c.k])); el.focus(); return; } }
       S[name].push(r); commit(); const first = $('add-' + name + '-' + L.cols[0].k); if (first) first.focus();
     } else if (f.id === 'add-staff') {
       const id = $('add-staff-id').value.trim(), name = $('add-staff-name').value.trim();

@@ -283,6 +283,55 @@ for (const L of LISTS) test(`${L.name}: add, edit, delete and undo`, async ({ pa
   expect(db.tables[L.table]).toHaveLength(i + 1);
 });
 
+test('a day off for something unknown is refused, and nothing typed is lost', async ({ page, db }) => {
+  await open(page, 'calendar');
+  await enter(page, 'add-daysOff-date', '2026-09-08');
+  await enter(page, 'add-daysOff-reason', 'Test');
+  const add = page.locator('button[form="add-daysOff"]'), box = page.locator('#add-daysOff-applies');
+  for (const wrong of ['Factry', '999', 'Shop']) {
+    await box.fill(wrong);
+    await add.click();
+    await expect(page.locator('#toast')).toContainText(`"${wrong}" is not known. Use All, Office, Company, Factory, Shop 1, Shop 2, Warehouse or a staff ID.`);
+    await expect(box).toHaveValue(wrong);
+    await expect(page.locator('#add-daysOff-reason')).toHaveValue('Test');
+  }
+  expect(db.tables.days_off).toEqual([]);
+
+  for (const [i, right] of ['All', 'factory', 'OFFICE', 'Company', 'Shop 1', '901'].entries()) {
+    await enter(page, 'add-daysOff-date', '2026-09-08');
+    await box.fill(right);
+    await add.click();
+    await expect(page.locator(`#daysOff-${i}-applies`)).toHaveValue(right);
+  }
+  await saved(page);
+  expect(db.tables.days_off).toHaveLength(6);
+
+  await enter(page, 'daysOff-0-applies', 'Factry');                            // changing a saved row to a mistake
+  await expect(page.locator('#toast')).toContainText('"Factry" is not known');
+  await expect(page.locator('#daysOff-0-applies')).toHaveValue('All');
+  expect(db.tables.days_off.map(r => r.applies_to)).not.toContain('Factry');
+});
+
+test('the Overview warns about saved days off that match nobody', async ({ page, db }) => {
+  db.tables.days_off.push({ id: 'd1', date: '2026-09-08', applies_to: 'Factry', reason: null }, { id: 'd2', date: '2026-09-09', applies_to: 'All', reason: null });
+  db.tables.early_days.push({ id: 'e1', date: '2026-09-10', applies_to: 'Shop 1' });
+  await open(page);
+  const warning = main(page).locator('.alert', { hasText: 'not known' });
+  await expect(warning).toContainText('08 Sep 2026: Factry');
+  await expect(warning).not.toContainText('09 Sep');
+  await expect(warning).not.toContainText('10 Sep');
+  await show(page, 'setup');
+  await enter(page, 'set-locations', 'Factory, Main Shop, Shop 2, Warehouse');  // renaming Shop 1
+  await show(page, 'overview');
+  await expect(warning).toContainText('10 Sep 2026: Shop 1');
+  await warning.locator('a').click();
+  await expect(title(page)).toHaveText('Days off and Poya');
+  await enter(page, 'daysOff-0-applies', 'Factory');
+  await enter(page, 'earlyDays-0-applies', 'Main Shop');
+  await show(page, 'overview');
+  await expect(warning).toHaveCount(0);
+});
+
 /* ---------- results screens ---------- */
 /* the same data, handed straight to the pay rules */
 function sameDataForEngine(db) {
