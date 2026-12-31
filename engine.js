@@ -199,7 +199,7 @@
       const absent = override != null ? override : absentAuto;
       const noPayDays = absent + overLeave;
       const dailyRate = st.rateDays > 0 ? basic / st.rateDays : 0;
-      const noPay = Math.round(noPayDays * dailyRate);
+      const noPay = Math.min(Math.round(noPayDays * dailyRate), basic);   // never more than the basic salary
       const otHours = t.ot + otAdj, otPay = otHours * st.otRate;
       const bonus = noPayDays === 0 ? st.leaveBonus : 0;
       const lateMin = t.lateMin + t.extraMin;

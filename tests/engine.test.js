@@ -292,6 +292,23 @@ describe('Absence, no-pay and the leave bonus', () => {
     assert.equal(cut(40000), 1333);                // 1,333.33
     assert.equal(cut(41000), 1367);                // 1,366.67
   });
+  describe('the no-pay cut is never more than the basic salary', () => {
+    const missed = (days, o = {}) => { const gone = {}; for (let d = 1; d <= days; d++) gone[d] = []; return pay(state({ punches: fullMonth(gone, { ym: OCT }), ...o }), OCT); };
+    for (const [days, cut] of [[29, 40600], [30, 42000], [31, 42000]]) test(`${days} days missed in a 31-day month: ${cut} off`, () => {
+      const r = missed(days);
+      assert.equal(r.noPayDays, days);
+      assert.equal(r.dailyRate, 1400);
+      assert.equal(r.noPay, cut);
+      assert.equal(r.net, 42000 - cut);
+    });
+    test('the allowance is left alone', () => assert.equal(missed(31, { staff: [person({ allowance: 2000 })] }).net, 2000));
+    test('an absent-days override and leave beyond the balance are limited too', () => {
+      assert.equal(missed(0, { adjustments: [{ id: '901', month: OCT, absentOverride: 40 }] }).noPay, 42000);
+      const r = missed(31, { leave: [{ id: '901', date: '2026-03-02', days: 24 }, { id: '901', date: '2026-10-01', days: 31 }] });
+      assert.equal(r.overLeave, 31);
+      assert.equal(r.noPay, 42000);
+    });
+  });
   test('working on a day off does not make up for an absent day', () => {
     const r = pay(state({ punches: fullMonth({ 9: [] }), daysOff: [{ date: date(8), applies: 'All' }] }));
     assert.equal(r.required, 29);
