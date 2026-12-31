@@ -93,6 +93,22 @@ describe('Lateness', () => {
     assert.equal(d.charged, charged);
   });
 
+  for (const only of ['09:22', '19:00']) test(`a day whose only punch is ${only} has no late charge until the other time is added`, () => {
+    const r = pay(state({ punches: fullMonth({ 8: [only] }) }));
+    assert.equal(r.days[7].check, 'Missing punch');
+    assert.equal(r.lateMin, 0);
+    assert.equal(r.att.lateDays, 0);
+    assert.equal(r.net, 45000);
+    const fixed = pay(state({ punches: fullMonth({ 8: ['09:22', '19:00'] }) }));
+    assert.equal(fixed.lateMin, 30);
+    assert.equal(fixed.lateDed, 70);
+  });
+  test('a double tap on leaving, with no other punch, has no late charge', () => {
+    const r = pay(state({ punches: fullMonth({ 8: ['19:00', '19:02'] }) }));
+    assert.equal(r.days[7].check, 'Missing punch');
+    assert.equal(r.lateMin, 0);
+  });
+
   test('late minutes from different days add up', () => {
     const r = pay(state({ punches: fullMonth({ 8: ['09:16', '19:00'], 9: ['09:46', '19:00'] }) }));
     assert.equal(r.lateMin, 90);

@@ -142,7 +142,7 @@
         const short = leftEarly == null ? null : leftEarly + ((informed && late > st.lateGrace) ? late : 0);
         let type = '';
         if (short && !dayOff) type = short <= st.shortMax ? 'Short leave' : ((tout - tin) >= (end - start) / 2 ? 'Half day' : 'Under half day');
-        const charged = (!informed && !dayOff && late != null && late > st.lateGrace) ? Math.ceil((late - st.lateGrace) / st.lateBlock) * st.lateBlock : 0;
+        const charged = (cnt >= 2 && !informed && !dayOff && late != null && late > st.lateGrace) ? Math.ceil((late - st.lateGrace) / st.lateBlock) * st.lateBlock : 0;
         let extra = 0;
         if (type === 'Short leave') { nShort++; if (nShort > st.freeShort) extra = short; }
         if (type === 'Half day') { nHalf++; if (nHalf > st.freeHalf) extra = short; }
