@@ -165,6 +165,17 @@ for (const [what, name, body] of [
   expect(db.tables.punches.slice(before)).toEqual(['2026-07-01T08:55:00', '2026-07-12T19:05:10', '2026-07-13T08:58:00'].map(punched_at => ({ staff_id: '902', punched_at })));
 });
 
+test('a double tap is listed as a missing punch, and adding the other time clears it', async ({ page, db }) => {
+  db.tables.punches.push({ staff_id: '902', punched_at: '2026-09-29T09:00:05' });
+  await open(page, 'attendance');
+  await expect(main(page)).toContainText('1 to check');
+  await page.locator('#fix-0').fill('19:00');
+  await main(page).locator('[data-act="fix"]').click();
+  await expect(main(page)).not.toContainText('to check');
+  await saved(page);
+  expect(db.tables.punches).toContainEqual({ staff_id: '902', punched_at: '2026-09-29T19:00:00' });
+});
+
 /* ---------- staff ---------- */
 test('staff salary, shift, location and category are saved and survive a reload', async ({ page, db }) => {
   await open(page, 'staff');

@@ -97,6 +97,7 @@
   }
 
   /* ---- one month's payroll ---- */
+  const SAME_TAP = 5 * 60;               // seconds: if all of a day's punches fall within this, they count as one punch
   function computeMonth(S, ym, idx) {
     idx = idx || indexPunches(S.punches);
     const st = S.settings, n = daysIn(ym), year = ym.slice(0, 4), mon = +ym.slice(5);
@@ -122,7 +123,7 @@
 
       for (let d = 1; d <= n; d++) {
         const date = ym + '-' + pad(d), wd = dow(date), p = idx.get(id + '|' + date);
-        const cnt = p ? p.n : 0, tin = p ? p.min : null, tout = p && p.n >= 2 ? p.max : null;
+        const cnt = !p ? 0 : p.max - p.min <= SAME_TAP ? 1 : p.n, tin = p ? p.min : null, tout = cnt >= 2 ? p.max : null;
         if (p) { monthPunches += p.n; if (date > lastPunch) lastPunch = date; }
         const sunPoya = poya.has(date) ? 'Poya' : (wd === 0 ? 'Sunday' : '');
         const start = sStart, end = sh ? (sunPoya ? sStart + st.sunHours * 3600 : sEndN) : null;

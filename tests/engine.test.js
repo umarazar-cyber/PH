@@ -294,6 +294,35 @@ describe('Absence, no-pay and the leave bonus', () => {
     assert.equal(r.absent, 0);
     assert.equal(r.days[7].ot, 0);
   });
+  describe('taps within 5 minutes count as one punch', () => {
+    const day = times => pay(state({ punches: fullMonth({ 8: [] }).concat(times.map(t => ['901', date(8) + 'T' + t])) }));
+    for (const times of [['09:00:01', '09:00:05'], ['09:00:00', '09:05:00'], ['09:00:00', '09:02:00', '09:04:00']])
+      test(`${times.join(', ')}: a missing punch, not a lost day`, () => {
+        const r = day(times);
+        assert.equal(r.days[7].check, 'Missing punch');
+        assert.equal(r.days[7].type, '');
+        assert.equal(r.att.missing, 1);
+        assert.equal(r.noPayDays, 0);
+        assert.equal(r.net, 45000);
+      });
+    test('one second more than 5 minutes is an in and an out', () => {
+      const r = day(['09:00:00', '09:05:01']);
+      assert.equal(r.att.missing, 0);
+      assert.equal(r.days[7].type, 'Under half day');
+      assert.equal(r.noPayDays, 1);
+    });
+    test('double taps on arriving and leaving change nothing', () => {
+      const r = day(['09:00:00', '09:00:04', '19:40:00', '19:40:03']);
+      assert.equal(r.att.missing, 0);
+      assert.equal(r.days[7].ot, 0.5);
+      assert.equal(r.noPayDays, 0);
+    });
+    test('on a day off it is a missing punch with no overtime', () => {
+      const d = pay(state({ staff: [person({ shift: 'S3' })], punches: [['901', date(6) + 'T07:30:00'], ['901', date(6) + 'T07:30:04']] })).days[5];
+      assert.equal(d.check, 'Missing punch');
+      assert.equal(d.ot, 0);
+    });
+  });
   test('example 18: an absent-days override of 0 gives the bonus and full basic', () => {
     const r = pay(state({ adjustments: [{ id: '901', month: SEP, absentOverride: 0 }] }));
     assert.equal(r.absentAuto, 30);
