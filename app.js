@@ -80,7 +80,7 @@
       cols: [{ k: 'date', l: 'Date', t: 'date', req: 1 }, { k: 'applies', l: 'Location', t: 'loc', req: 1, def: 'All' }] },
     lateApprovals: { title: 'Informed late arrivals', help: 'Staff who told you in advance. Their lateness counts as a short leave, with no pay cut.', when: r => (r.date || '').slice(0, 7),
       cols: [{ k: 'id', l: 'Staff', t: 'staff', req: 1 }, { k: 'date', l: 'Date', t: 'date', req: 1 }, { k: 'note', l: 'Note', t: 'text' }] },
-    leave: { title: 'Annual leave taken', help: 'One row each time leave is taken. Office staff get 8 days a year, company staff 24. Leave inside the balance is paid and keeps the leave bonus.', when: r => (r.date || '').slice(0, 7),
+    leave: { title: 'Annual leave taken', help: 'One row each time leave is taken, counting only the days the person would have worked. Leave that runs into the next month is split between the two months. Office staff get 8 days a year, company staff 24. Leave inside the balance is paid and keeps the leave bonus.', when: r => (r.date || '').slice(0, 7),
       cols: [{ k: 'id', l: 'Staff', t: 'staff', req: 1 }, { k: 'date', l: 'First day', t: 'date', req: 1 }, { k: 'days', l: 'Days', t: 'num', def: 1 }, { k: 'note', l: 'Note', t: 'text' }] },
     advances: { title: 'Salary advances', help: 'Add each advance when you pay it. It comes off that month\'s salary.', when: r => (r.date || '').slice(0, 7),
       cols: [{ k: 'date', l: 'Date paid', t: 'date', req: 1 }, { k: 'id', l: 'Staff', t: 'staff', req: 1 }, { k: 'amount', l: 'Amount (LKR)', t: 'num', req: 1 }, { k: 'paidBy', l: 'Paid by', t: 'sel', o: ['Cash', 'Bank'] }, { k: 'note', l: 'Note', t: 'text' }] },

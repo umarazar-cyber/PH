@@ -412,6 +412,49 @@ describe('Annual leave', () => {
       assert.equal(r.bonus, 0);
     });
   }
+  describe('leave that runs into the next month', () => {
+    const S = (first, days, o = {}) => state({ leave: [{ id: '901', date: first, days }], ...o });
+    const taken = (s, ...months) => months.map(ym => pay(s, ym).taken);
+
+    test('4 days from 29 September: 2 in September, 2 in October, with full pay and bonus in both', () => {
+      const s = S('2026-09-29', 4, { punches: fullMonth({ 29: [], 30: [] }).concat(fullMonth({ 1: [], 2: [] }, { ym: OCT })) });
+      assert.deepEqual(taken(s, SEP, OCT, '2026-11'), [2, 2, 0]);
+      for (const ym of [SEP, OCT]) { const r = pay(s, ym); assert.equal(r.noPayDays, 0); assert.equal(r.net, 45000); }
+      assert.equal(pay(s, SEP).leaveLeft, 22);
+      assert.equal(pay(s, OCT).leaveLeft, 20);
+    });
+    test('ending on the last day of the month spills nothing; one more day does', () => {
+      assert.deepEqual(taken(S('2026-09-29', 2), SEP, OCT), [2, 0]);
+      assert.deepEqual(taken(S('2026-09-29', 3), SEP, OCT), [2, 1]);
+    });
+    test('days the person already has off do not use up leave', () => {
+      // 25 Sep is a Friday. S3 has Sundays off (27 Sep, 4 Oct); 28 Sep is a day off for everyone
+      const off = { daysOff: [{ date: '2026-09-28', applies: 'All' }] };
+      assert.deepEqual(taken(S('2026-09-25', 6, { staff: [person({ shift: 'S3' })], ...off }), SEP, OCT), [4, 2]);
+      assert.deepEqual(taken(S('2026-09-25', 6, off), SEP, OCT), [5, 1]);
+    });
+    test('Poya days are skipped for office staff only', () => {
+      const poya = [{ date: '2026-09-30' }];
+      assert.deepEqual(taken(S('2026-09-29', 2, { poya, staff: [person({ category: 'Office' })] }), SEP, OCT), [1, 1]);
+      assert.deepEqual(taken(S('2026-09-29', 2, { poya }), SEP, OCT), [2, 0]);
+    });
+    test('half days are kept', () => assert.deepEqual(taken(S('2026-09-30', 1.5), SEP, OCT), [1, 0.5]));
+    test('only the days beyond the balance are no-pay, in the month they fall', () => {
+      const s = S('2026-09-29', 4, { staff: [person({ category: 'Office' })], punches: fullMonth({ 29: [], 30: [] }).concat(fullMonth({ 1: [], 2: [] }, { ym: OCT })) });
+      s.leave.push({ id: '901', date: '2026-03-02', days: 5 });                // 5 + 2 in September + 1 in October = 8
+      assert.equal(pay(s, SEP).overLeave, 0);
+      assert.equal(pay(s, SEP).bonus, 3000);
+      assert.equal(pay(s, OCT).overLeave, 1);
+      assert.equal(pay(s, OCT).noPay, 1400);
+    });
+    test('over New Year, each day comes off the balance of its own year', () => {
+      const s = S('2026-12-30', 5);
+      assert.deepEqual(taken(s, '2026-12', '2027-01'), [2, 3]);
+      assert.equal(pay(s, '2026-12').leaveLeft, 22);
+      assert.equal(pay(s, '2027-01').leaveLeft, 21);
+    });
+    test('leave longer than a month covers three months', () => assert.deepEqual(taken(S('2026-09-30', 33), SEP, OCT, '2026-11'), [1, 31, 1]));
+  });
   test('the balance is for one calendar year', () => {
     const r = pay(state({ punches: fullMonth(), leave: [{ id: '901', date: '2025-12-01', days: 24 }] }));
     assert.equal(r.leaveLeft, 24);

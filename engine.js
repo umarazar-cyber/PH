@@ -11,6 +11,7 @@
   const monthsBetween = (a, b) => { const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number); return (by - ay) * 12 + bm - am; };
   const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const dow = date => { const [y, m, d] = date.split('-').map(Number); return new Date(y, m - 1, d).getDay(); };
+  const nextDay = date => { const [y, m, d] = date.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10); };
   /* whole 30-minute (or other) blocks, returned in hours */
   const blockHours = (sec, blk) => Math.floor(Math.max(0, Math.round(sec / 60)) / blk) * blk / 60;
 
@@ -117,19 +118,21 @@
       const sStart = sh ? secs(sh.start) : null, sEndN = sh ? secs(sh.end) : null;
       const shiftHours = sh ? (((sEndN - sStart) % 86400) + 86400) % 86400 / 3600 : 0;
       const offRule = sh && sh.sunRule === 'off';
+      const sunPoyaOn = date => poya.has(date) ? 'Poya' : (dow(date) === 0 ? 'Sunday' : '');
+      const isOff = date => {
+        const offs = offBy[date] || [], sunPoya = sunPoyaOn(date);
+        return offs.includes('all') || (loc && offs.includes(loc)) || (cat && offs.includes(cat)) || offs.includes(id.toLowerCase())
+          || (cat === 'office' && sunPoya === 'Poya') || (!!sunPoya && offRule);
+      };
       const days = [];
       let nShort = 0, nHalf = 0;
       const t = { present: 0, presentWork: 0, missing: 0, off: 0, short: 0, half: 0, under: 0, ot: 0, lateMin: 0, extraMin: 0, lateDays: 0 };
 
       for (let d = 1; d <= n; d++) {
-        const date = ym + '-' + pad(d), wd = dow(date), p = idx.get(id + '|' + date);
+        const date = ym + '-' + pad(d), wd = dow(date), sunPoya = sunPoyaOn(date), dayOff = isOff(date), p = idx.get(id + '|' + date);
         const cnt = !p ? 0 : p.max - p.min <= SAME_TAP ? 1 : p.n, tin = p ? p.min : null, tout = cnt >= 2 ? p.max : null;
         if (p) { monthPunches += p.n; if (date > lastPunch) lastPunch = date; }
-        const sunPoya = poya.has(date) ? 'Poya' : (wd === 0 ? 'Sunday' : '');
         const start = sStart, end = sh ? (sunPoya ? sStart + st.sunHours * 3600 : sEndN) : null;
-        const offs = offBy[date] || [];
-        const dayOff = offs.includes('all') || (loc && offs.includes(loc)) || (cat && offs.includes(cat)) || offs.includes(id.toLowerCase())
-          || (cat === 'office' && sunPoya === 'Poya') || (!!sunPoya && offRule);
         const late = (tin != null && start != null) ? Math.max(0, Math.round((tin - start) / 60)) : null;
         const otAfter = (tout != null && end != null) ? blockHours(tout - end, st.otBlock) : 0;
         const earlies = earlyBy[date] || [];
@@ -160,13 +163,19 @@
         days.push({ d, date, dow: DOW[wd], n: cnt, tin, tout, start, end, late, ot, type, short, charged, extra, dayOff, sunPoya, informed, check, hours: (tin != null && tout != null) ? (tout - tin) / 3600 : null });
       }
 
-      /* annual leave: calendar year */
+      /* annual leave: calendar year. An entry's days run on from its first day, skipping this person's days off,
+         and each one counts in the month and year it falls in */
       const ent = cat === 'office' ? st.alOffice : st.alCompany;
       let usedBefore = 0, taken = 0;
       for (const l of S.leave) {
-        if (String(l.id) !== id || !l.date || l.date.slice(0, 4) !== year) continue;
-        const lm = +l.date.slice(5, 7), dd = blank(l.days) ? 1 : num(l.days);
-        if (lm < mon) usedBefore += dd; else if (lm === mon) taken += dd;
+        if (String(l.id) !== id || !l.date) continue;
+        const count = (date, dd) => { if (date.slice(0, 4) !== year) return; const lm = +date.slice(5, 7); if (lm < mon) usedBefore += dd; else if (lm === mon) taken += dd; };
+        let left = blank(l.days) ? 1 : num(l.days);
+        if (left <= 1) { count(l.date, left); continue; }
+        for (let date = l.date, tries = 0; left > 0 && date.slice(0, 7) <= ym && tries < 1000; date = nextDay(date), tries++) {
+          if (isOff(date)) continue;
+          count(date, Math.min(1, left)); left -= 1;
+        }
       }
       const paidLeave = Math.min(taken, Math.max(0, ent - usedBefore)), overLeave = taken - paidLeave;
       const leaveLeft = Math.max(0, ent - usedBefore - paidLeave);
