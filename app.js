@@ -85,6 +85,18 @@
       commit(true);
     });
   }
+  /* a name replaced by a new one in the same place in the list is a rename: its staff and days go with it */
+  function changeLocations(list) {
+    const old = S.locations, same = v => String(v).trim().toLowerCase(), refs = [];
+    const renames = list.length !== old.length ? [] : old.map((o, i) => [o, list[i]]).filter(([o, n]) => !list.includes(o) && !old.includes(n));
+    for (const [o, n] of renames) {
+      S.staff.forEach(s => { if (s.location === o) refs.push([s, 'location', o, n]); });
+      S.daysOff.concat(S.earlyDays).forEach(r => { if (same(r.applies) === same(o)) refs.push([r, 'applies', r.applies, n]); });
+    }
+    refs.forEach(([r, k, , n]) => r[k] = n);
+    S.locations = list; commit();
+    if (renames.length) toast(renames.map(([o, n]) => o + ' is now ' + n).join(', ') + '. Its staff and days off moved with it.', () => { refs.forEach(([r, k, o, n]) => { if (r[k] === n) r[k] = o; }); S.locations = old; commit(); });
+  }
   function commit(punchesChanged) { cache = {}; if (punchesChanged) pIndex = null; persist(punchesChanged); render(); }
 
   /* ---------- small UI helpers ---------- */
@@ -199,8 +211,12 @@
     let h = '';
     if (d.sunPoya) h += pill(d.sunPoya, 'acc') + ' ';
     if (d.check === 'Missing punch') h += pill('Missing punch', 'bad') + ' ';
-    else if (d.check === 'No punch') h += pill('Absent', 'bad') + ' ';
+    else if (d.check === 'No punch') { if (!(d.leave >= 1)) h += pill('Absent', 'bad') + ' '; }
     else if (d.check) h += pill(d.check) + ' ';
+    if (d.leave > 0) {
+      const part = d.leave < 1 ? ' · ' + qty(d.leave) + ' day' : '';
+      h += (!d.leaveNoPay ? pill('Annual leave' + part, 'good') : d.leaveNoPay >= d.leave ? pill('Leave beyond balance' + part + ' · no pay', 'bad') : pill('Annual leave' + part + ' · ' + qty(d.leaveNoPay) + ' day no pay', 'warn')) + ' ';
+    }
     if (d.type) h += pill(d.type, d.type === 'Under half day' ? 'bad' : 'warn') + ' ';
     if (d.extra) h += pill('over free allowance · ' + d.extra + ' min cut', 'bad') + ' ';
     if (d.charged) h += pill('late ' + d.late + ' min · ' + d.charged + ' cut', 'bad') + ' ';
@@ -266,7 +282,7 @@
     const selc = (s, i, k, list) => c(s, i, k, `<select data-staff="${i}" data-k="${k}" id="staff-${i}-${k}" aria-label="${k}">${opts(list, s[k], '–')}</select>`);
     return head('Staff', 'Staff ID must be the same number as on the fingerprint machine. If you change it, the person\'s punches, leave, advances and loans move to the new number. Untick Active when someone leaves; they still show in the months where they have punches. For a pay rise, use Pay changes so earlier months keep the old salary.') +
       `<form id="add-staff" class="card row"><b>Add staff</b><input id="add-staff-id" required placeholder="ID" style="width:80px" aria-label="Staff ID"><input id="add-staff-name" required placeholder="Name" aria-label="Name"><button class="btn pri">Add</button></form>
-      <div class="tw"><table><thead><tr><th>ID</th><th>Name</th><th>Location</th><th>Category</th><th>Shift</th><th class="n">Basic salary</th><th class="n">Fixed allowance</th><th>Joined</th><th>Bank</th><th>Branch</th><th>Account no</th><th>Active</th></tr></thead><tbody>${S.staff.map((s, i) => `<tr class="${s.active === false ? 'dim' : ''}"><td style="width:70px">${`<input data-staff="${i}" data-k="id" id="staff-${i}-id" value="${esc(s.id)}" aria-label="ID">`}</td><td style="min-width:150px"><div class="row" style="flex-wrap:nowrap"><input data-staff="${i}" data-k="name" id="staff-${i}-name" value="${esc(s.name)}" aria-label="Name">${s.demo ? pill('demo', 'bad') : ''}</div></td>${selc(s, i, 'location', S.locations)}${selc(s, i, 'category', ['Office', 'Company'])}${selc(s, i, 'shift', S.shifts.map(x => [x.code, x.code + ' · ' + x.name]))}${c(s, i, 'basic')}${c(s, i, 'allowance')}${c(s, i, 'joined')}${c(s, i, 'bank')}${c(s, i, 'branch')}${c(s, i, 'account')}<td><input type="checkbox" data-staff="${i}" data-k="active" id="staff-${i}-active" ${s.active === false ? '' : 'checked'} aria-label="Active" style="width:auto"></td></tr>`).join('')}</tbody></table></div>`;
+      <div class="tw"><table><thead><tr><th>ID</th><th>Name</th><th>Location</th><th>Category</th><th>Shift</th><th class="n">Basic salary</th><th class="n">Fixed allowance</th><th>Joined</th><th>Bank</th><th>Branch</th><th>Account no</th><th>Active</th></tr></thead><tbody>${S.staff.map((s, i) => `<tr class="${s.active === false ? 'dim' : ''}"><td style="width:70px">${`<input data-staff="${i}" data-k="id" id="staff-${i}-id" value="${esc(s.id)}" aria-label="ID">`}</td><td style="min-width:150px"><div class="row" style="flex-wrap:nowrap"><input data-staff="${i}" data-k="name" id="staff-${i}-name" value="${esc(s.name)}" aria-label="Name">${s.demo ? pill('demo', 'bad') : ''}</div></td>${selc(s, i, 'location', [...new Set(S.locations.concat(s.location || []))])}${selc(s, i, 'category', ['Office', 'Company'])}${selc(s, i, 'shift', S.shifts.map(x => [x.code, x.code + ' · ' + x.name]))}${c(s, i, 'basic')}${c(s, i, 'allowance')}${c(s, i, 'joined')}${c(s, i, 'bank')}${c(s, i, 'branch')}${c(s, i, 'account')}<td><input type="checkbox" data-staff="${i}" data-k="active" id="staff-${i}-active" ${s.active === false ? '' : 'checked'} aria-label="Active" style="width:auto"></td></tr>`).join('')}</tbody></table></div>`;
   };
   V.setup = R => {
     const st = S.settings, f = (k, l, hint) => `<label>${l}<input type="number" step="any" data-set="${k}" id="set-${k}" value="${esc(st[k])}">${hint ? `<span>${hint}</span>` : ''}</label>`;
@@ -274,7 +290,7 @@
       `<section class="card"><h2>Pay rates</h2><div class="fields">${f('otRate', 'Overtime rate per hour (LKR)')}${f('leaveBonus', 'Leave bonus (LKR)', 'Paid when there are no no-pay days')}${f('rateDays', 'Days used for the daily rate', 'Daily rate = basic ÷ this')}${f('alOffice', 'Annual leave, office staff (days)')}${f('alCompany', 'Annual leave, company staff (days)')}</div></section>
       <section class="card"><h2>Overtime, lateness and short leave</h2><div class="fields">${f('otBlock', 'Overtime counted in blocks of (min)')}${f('lateGrace', 'Late grace (min)', 'Lateness up to this is ignored')}${f('lateBlock', 'Late cut in blocks of (min)', '16–45 min late = 30, 46–75 = 60')}${f('shortMax', 'Short leave is up to (min short)', 'More than this is a half day')}${f('freeShort', 'Free short leaves a month')}${f('freeHalf', 'Free half days a month')}${f('underHalfDays', 'Under half a shift = no-pay days')}${f('sunHours', 'Sunday and Poya working day (hours)')}</div></section>
       <section class="card"><h2>Shifts</h2><div class="tw"><table><thead><tr><th>Code</th><th>Name</th><th>Start</th><th>End</th><th class="n">Monthly allowance</th><th>On Sundays and Poya days</th></tr></thead><tbody>${S.shifts.map((s, i) => `<tr><td>${esc(s.code)}</td><td><input data-shift="${i}" data-k="name" id="shift-${i}-name" value="${esc(s.name)}" aria-label="Name"></td><td><input type="time" data-shift="${i}" data-k="start" id="shift-${i}-start" value="${esc(s.start)}" aria-label="Start"></td><td><input type="time" data-shift="${i}" data-k="end" id="shift-${i}-end" value="${esc(s.end)}" aria-label="End"></td><td><input type="number" data-shift="${i}" data-k="allowance" id="shift-${i}-allowance" value="${esc(s.allowance)}" aria-label="Allowance"></td><td><select data-shift="${i}" data-k="sunRule" id="shift-${i}-sunRule" aria-label="Sunday rule">${opts([['5hr', 'Works ' + st.sunHours + ' hours, then overtime'], ['off', 'Day off: all hours are overtime']], s.sunRule)}</select></td></tr>`).join('')}</tbody></table></div></section>
-      <section class="card"><h2>Locations</h2><div class="fields"><label>Names, separated by commas<input type="text" id="set-locations" value="${esc(S.locations.join(', '))}"></label></div></section>
+      <section class="card"><h2>Locations</h2><div class="fields"><label>Names, separated by commas. To rename one, change it where it stands<input type="text" id="set-locations" value="${esc(S.locations.join(', '))}"></label></div></section>
       <section class="card"><h2>Data</h2>${DB ? `<p class="muted" style="margin:-4px 0 10px;max-width:75ch">Everything is saved in your Supabase database. Signed in as <b>${esc(userEmail)}</b>.</p><div class="row"><button class="btn" data-act="sign-out">Sign out</button></div>` : `<p class="muted" style="margin:-4px 0 10px;max-width:75ch">Everything you enter is kept in this browser on this device only.</p><div class="row"><button class="btn" data-act="reset">${armed === 'reset' ? 'Click again to erase everything' : 'Erase everything and start again'}</button></div>`}</section>`;
   };
 
@@ -288,12 +304,27 @@
     if (dbStatus === 'error') n.innerHTML = '<span class="neg">Not saved: ' + esc(dbError) + '</span> <button class="btn sm" id="retry-save">Try again</button>';
     else n.textContent = dbStatus === 'saving' ? 'Saving…' : 'Saved to database';
   }
+  /* Leaving a box saves it and redraws the screen. If a mouse press caused that, wait until its click has landed:
+     redrawing in between would remove the very button being clicked. */
+  let pressing = false, redraw = false, drawn = '';
+  const released = () => setTimeout(() => { pressing = false; if (redraw) render(); }, 0);
+  document.addEventListener('mousedown', ev => { pressing = ev.button === 0 && !ev.target.closest('select'); }, true);
+  document.addEventListener('click', () => { pressing = false; }, true);
+  for (const e of ['mouseup', 'dragend', 'blur']) window.addEventListener(e, ev => { if (e !== 'blur' || ev.target === window) released(); }, true);
+  /* boxes for something not added yet: what is typed in them is kept when the screen is redrawn */
+  function drafts() {
+    return [...$('main').querySelectorAll('[id^="add-"], [id^="fix-"], #punch-paste')].filter(el => el.matches('input, select, textarea'))
+      .map(el => { const b = el.id.startsWith('fix-') && el.parentNode.querySelector('[data-act="fix"]'); return { el, key: b ? 'fix|' + b.dataset.id + '|' + b.dataset.date : el.id }; });
+  }
+  const untouched = el => el.tagName === 'SELECT' ? el.selectedIndex === Math.max(0, [...el.options].findIndex(o => o.defaultSelected)) : el.value === el.defaultValue;
   function render() {
     if (!S) return;
+    if (pressing) { redraw = true; return; }
+    redraw = false;
     if (DB && (loadError || !loaded.has(S.month))) {
       $('bar-month').textContent = mlabel(S.month); paintNote();
       if (loadError) { $('main').innerHTML = `<div class="alert bad"><p><b>Could not load from the database.</b> ${esc(loadError)}</p><button class="btn" id="retry-load">Try again</button></div>`; return; }
-      $('main').innerHTML = head(mlabel(S.month), 'Loading punches…');
+      $('main').innerHTML = head(mlabel(S.month), 'Loading punches…'); drawn = '';
       ensureMonths([S.month]).then(render, e => { loadError = e.message || String(e); render(); });
       return;
     }
@@ -304,8 +335,11 @@
     paintNote();
     const y = +S.month.slice(0, 4), years = []; for (let k = y - 3; k <= y + 3; k++) years.push(k);
     $('m-month').innerHTML = opts(MONTHS.map((m, i) => [E.pad(i + 1), m]), S.month.slice(5)); $('m-year').innerHTML = opts(years, y);
-    const top = $('main').scrollTop;
+    const top = $('main').scrollTop, here = view + '|' + S.month;
+    const typed = new Map(drawn === here ? drafts().filter(x => !untouched(x.el)).map(x => [x.key, x.el.value]) : []);
     $('main').innerHTML = (V[view] || V.overview)(R) + `<datalist id="dl-applies">${appliesTo().map(o => `<option value="${esc(o)}">`).join('')}</datalist>`;
+    drawn = here;
+    if (typed.size) drafts().forEach(x => { if (typed.has(x.key)) x.el.value = typed.get(x.key); });
     $('main').scrollTop = top;
     if (fid && $(fid)) { try { $(fid).focus(); } catch (e) { } }
   }
@@ -345,7 +379,7 @@
     }
     else if (d.set) { const v = +t.value; if (t.value === '' || isNaN(v) || v < 0 || ((d.set === 'otBlock' || d.set === 'lateBlock' || d.set === 'rateDays') && v <= 0)) { toast('Enter a number above zero.'); render(); return; } S.settings[d.set] = v; commit(); }
     else if (d.shift) { const s = S.shifts[+d.shift]; s[d.k] = d.k === 'allowance' ? (t.value === '' ? '' : +t.value) : t.value; commit(); }
-    else if (t.id === 'set-locations') { const l = t.value.split(',').map(x => x.trim()).filter(Boolean); if (l.length) { S.locations = l; commit(); } }
+    else if (t.id === 'set-locations') { const l = t.value.split(',').map(x => x.trim()).filter(Boolean); if (l.length) changeLocations(l); }
     else if (t.id === 'slip-staff') { sel = t.value; render(); }
     else if (t.id === 'punch-who') { sel = t.value; render(); }
     else if (t.id === 'punch-file' && t.files[0]) {
@@ -366,14 +400,15 @@
     if (f.dataset.add) {
       const name = f.dataset.add, L = LISTS[name], r = {};
       for (const c of L.cols) { const el = $('add-' + name + '-' + c.k); r[c.k] = coerce(c.t, el.value); if (c.t === 'month' && r[c.k] && !/^\d{4}-\d{2}$/.test(r[c.k])) { toast('Write the month like 2026-10.'); return; } if (c.t === 'applies' && !appliesKnown(r[c.k])) { toast(appliesError(r[c.k])); el.focus(); return; } }
-      S[name].push(r); commit(); const first = $('add-' + name + '-' + L.cols[0].k); if (first) first.focus();
+      S[name].push(r); f.reset(); commit(); const first = $('add-' + name + '-' + L.cols[0].k); if (first) first.focus();
     } else if (f.id === 'add-staff') {
       const id = $('add-staff-id').value.trim(), name = $('add-staff-name').value.trim();
       if (S.staff.some(s => String(s.id) === id)) { toast('ID ' + id + ' is already used.'); return; }
+      f.reset();
       S.staff.push({ id, name, location: '', category: '', shift: '', basic: '', allowance: '', joined: '', bank: '', branch: '', account: '', active: true }); commit();
     } else if (f.id === 'add-punch') {
       const who = $('punch-who').value; if (!who) { toast('Choose staff first.'); return; }
-      S.punches.push([who, $('add-punch-date').value + 'T' + $('add-punch-time').value + ':00']); commit(true);
+      S.punches.push([who, $('add-punch-date').value + 'T' + $('add-punch-time').value + ':00']); f.reset(); commit(true);
     }
   });
   $('main').addEventListener('click', ev => {
@@ -391,7 +426,7 @@
     }
     else if (act === 'del-month') { if (armed !== 'm' + d.ym) { armed = 'm' + d.ym; render(); return; } armed = ''; const gone = S.punches.filter(p => p[1].slice(0, 7) === d.ym); S.punches = S.punches.filter(p => p[1].slice(0, 7) !== d.ym); commit(true); toast('Deleted the punches for ' + mlabel(d.ym) + '.', () => restorePunches(gone)); }
     else if (act === 'fix') { const v = $('fix-' + d.k).value; if (!v) { toast('Enter the time first.'); return; } S.punches.push([d.id, (v < E.DAY_STARTS ? E.nextDay(d.date) : d.date) + 'T' + v + ':00']); commit(true); }
-    else if (act === 'paste-import') { const txt = $('punch-paste').value; if (!txt.trim()) { toast('Paste the rows first.'); return; } addPunches(txt.split(/\r?\n/).map(l => l.includes('\t') ? l.split('\t') : l.split(',')), 'the pasted rows'); }
+    else if (act === 'paste-import') { const txt = $('punch-paste').value; if (!txt.trim()) { toast('Paste the rows first.'); return; } $('punch-paste').value = ''; addPunches(txt.split(/\r?\n/).map(l => l.includes('\t') ? l.split('\t') : l.split(',')), 'the pasted rows'); }
     else if (act === 'goto-month') { importMsg = ''; setMonth(d.ym); }
     else if (act === 'add-unknown') { problems(result(S.month)).unknown.forEach(id => S.staff.push({ id, name: nameHints[id] || 'Staff ' + id, location: '', category: '', shift: '', basic: '', allowance: '', joined: '', bank: '', branch: '', account: '', active: true })); commit(); go('staff'); location.hash = 'staff'; }
     else if (act === 'demo') { let n = 0; S.staff.forEach(s => { if (s.active !== false && E.blank(s.basic) && !s.shift) { s.basic = 42000; s.shift = 'S1'; s.location = s.location || 'Factory'; s.category = s.category || 'Company'; s.demo = true; n++; } }); commit(); toast(n + ' staff filled with demo values.'); }

@@ -417,15 +417,122 @@ test('the Overview warns about saved days off that match nobody', async ({ page,
   await expect(warning).not.toContainText('09 Sep');
   await expect(warning).not.toContainText('10 Sep');
   await show(page, 'setup');
-  await enter(page, 'set-locations', 'Factory, Main Shop, Shop 2, Warehouse');  // renaming Shop 1
+  await enter(page, 'set-locations', 'Factory, Shop 2, Warehouse');            // removing Shop 1
   await show(page, 'overview');
   await expect(warning).toContainText('10 Sep 2026: Shop 1');
   await warning.locator('a').click();
   await expect(title(page)).toHaveText('Days off and Poya');
   await enter(page, 'daysOff-0-applies', 'Factory');
-  await enter(page, 'earlyDays-0-applies', 'Main Shop');
+  await enter(page, 'earlyDays-0-applies', 'Shop 2');
   await show(page, 'overview');
   await expect(warning).toHaveCount(0);
+});
+
+test('renaming a location takes its staff and days with it, and Undo puts it back', async ({ page, db }) => {
+  db.tables.days_off.push({ id: 'd1', date: '2026-09-08', applies_to: 'shop 1', reason: null });
+  db.tables.early_days.push({ id: 'e1', date: '2026-09-10', applies_to: 'Shop 1' });
+  await open(page, 'setup');
+  const now = () => [db.tables.staff[1].location, db.tables.days_off[0].applies_to, db.tables.early_days[0].applies_to, db.tables.settings[0].data.locations[1]];
+  await enter(page, 'set-locations', 'Factory, Main Shop, Shop 2, Warehouse');
+  await expect(page.locator('#toast')).toContainText('Shop 1 is now Main Shop');
+  await saved(page);
+  expect(now()).toEqual(['Main Shop', 'Main Shop', 'Main Shop', 'Main Shop']);
+  expect(db.tables.staff[0].location).toBe('Factory');
+  await show(page, 'overview');
+  await expect(main(page).locator('tbody tr', { hasText: 'Main Shop' }).locator('td').nth(1)).toHaveText('1');
+  await page.locator('#toast-undo').click();
+  await saved(page);
+  expect(now()).toEqual(['Shop 1', 'shop 1', 'Shop 1', 'Shop 1']);
+});
+
+test('reordering, adding or removing locations moves nobody', async ({ page, db }) => {
+  await open(page, 'setup');
+  for (const list of ['Shop 1, Factory, Shop 2, Warehouse', 'Shop 1, Factory, Shop 2, Warehouse, New Place', 'Factory, Shop 2, Warehouse']) {
+    await enter(page, 'set-locations', list);
+    await saved(page);
+    expect(db.tables.staff.map(s => s.location)).toEqual(['Factory', 'Shop 1']);
+  }
+  await show(page, 'overview');                                                // Shop 1 was removed, but its staff are still shown
+  await expect(main(page).locator('tbody tr', { hasText: 'Shop 1' }).locator('td').nth(1)).toHaveText('1');
+  await show(page, 'staff');
+  await expect(page.locator('#staff-1-location')).toHaveValue('Shop 1');
+});
+
+/* ---------- typing and clicking ---------- */
+const pressOn = async (page, el) => { const b = await el.boundingBox(); await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down(); await page.waitForTimeout(60); await page.mouse.up(); };
+
+test('one click on Add works straight after editing a box, and saves both', async ({ page, db }) => {
+  await open(page, 'staff');
+  await page.locator('#add-staff-id').fill('903');
+  await page.locator('#add-staff-name').fill('New Person Three');
+  await page.locator('#staff-0-bank').fill('Changed Bank');                    // still in the box
+  await pressOn(page, page.locator('#add-staff button'));
+  await expect(page.locator('#staff-2-name')).toHaveValue('New Person Three');
+  await expect(page.locator('#add-staff-name')).toHaveValue('');
+  await saved(page);
+  expect(db.tables.staff.map(s => [s.id, s.bank])).toEqual([['901', 'Changed Bank'], ['902', 'Test Bank'], ['903', null]]);
+});
+
+test('one click on delete works straight after editing another row', async ({ page, db }) => {
+  db.tables.advances.push({ id: 'adv-2', date: '2026-09-11', staff_id: '902', amount: 700, paid_by: 'Cash', note: null });
+  await open(page, 'advances');
+  await page.locator('#advances-0-amount').fill('5500');
+  await pressOn(page, page.locator('[data-act="del"][data-i="1"]'));
+  await expect(page.locator('#toast')).toContainText('Row deleted.');
+  await saved(page);
+  expect(db.tables.advances.map(a => [a.id, a.amount])).toEqual([['adv-1', 5500]]);
+});
+
+test('a half-filled new row survives editing another row, and is empty after Add', async ({ page, db }) => {
+  await open(page, 'advances');
+  await enter(page, 'add-advances-date', '2026-09-12');
+  await enter(page, 'add-advances-id', '902');
+  await enter(page, 'add-advances-amount', '1500');
+  await enter(page, 'advances-0-amount', '5500');
+  await saved(page);
+  await expect(page.locator('#add-advances-date')).toHaveValue('2026-09-12');
+  await expect(page.locator('#add-advances-id')).toHaveValue('902');
+  await expect(page.locator('#add-advances-amount')).toHaveValue('1500');
+  await page.locator('button[form="add-advances"]').click();
+  await expect(page.locator('#advances-1-amount')).toHaveValue('1500');
+  for (const k of ['date', 'id', 'amount']) await expect(page.locator('#add-advances-' + k)).toHaveValue('');
+  await saved(page);
+  expect(db.tables.advances.map(a => a.amount)).toEqual([5500, 1500]);
+});
+
+test('missing punch times typed for several people stay with the right person', async ({ page, db }) => {
+  db.tables.punches.push({ staff_id: '902', punched_at: '2026-09-30T09:00:00' });
+  await open(page, 'attendance');
+  await page.locator('#fix-0').fill('19:00');
+  await page.locator('#fix-1').fill('19:30');
+  await main(page).locator('[data-act="fix"]').first().click();
+  await expect(main(page)).toContainText('1 to check');
+  await expect(page.locator('#fix-0')).toHaveValue('19:30');                   // the second one, now first in the list
+  await main(page).locator('[data-act="fix"]').first().click();
+  await saved(page);
+  expect(db.tables.punches.slice(-2).map(p => p.punched_at)).toEqual(['2026-09-29T19:00:00', '2026-09-30T19:30:00']);
+});
+
+test('the screen still updates after a press that ends somewhere else', async ({ page }) => {
+  await open(page, 'staff');
+  await page.locator('#staff-0-id').fill('902');                               // already used, so it is put back
+  await page.mouse.move(700, 20);
+  await page.mouse.down();
+  await page.mouse.move(900, 400);
+  await page.mouse.up();
+  await expect(page.locator('#staff-0-id')).toHaveValue('901');
+});
+
+test('the payslip shows leave as leave, not as absent', async ({ page, db }) => {
+  db.tables.staff[1].category = 'Office';
+  db.tables.punches = db.tables.punches.filter(p => !(p.staff_id === '902' && /2026-09-(08|09|10)/.test(p.punched_at)));
+  db.tables.leave_taken.push({ id: 'l0', staff_id: '902', date: '2026-02-02', days: 7, note: null }, { id: 'l1', staff_id: '902', date: '2026-09-08', days: 2, note: null });
+  await open(page, 'payslip');
+  await page.locator('#slip-staff').selectOption('902');
+  const notes = d => main(page).locator('tbody tr').nth(d - 1).locator('td').last();
+  await expect(notes(8)).toHaveText('Annual leave');
+  await expect(notes(9)).toHaveText('Leave beyond balance · no pay');
+  await expect(notes(10)).toHaveText('Absent');
 });
 
 /* ---------- results screens ---------- */

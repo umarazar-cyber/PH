@@ -530,6 +530,13 @@ describe('Annual leave', () => {
     });
     test('leave longer than a month covers three months', () => assert.deepEqual(taken(S('2026-09-30', 33), SEP, OCT, '2026-11'), [1, 31, 1]));
   });
+  test('each leave day is marked, and those beyond the balance are marked as no-pay', () => {
+    const r = pay(state({ staff: [person({ category: 'Office' })], leave: [{ id: '901', date: date(29), days: 1 }, { id: '901', date: date(1), days: 1.5 }, { id: '901', date: '2026-02-02', days: 6 }, { id: '901', date: date(28), days: 1 }] }));
+    const marks = r.days.filter(d => d.leave).map(d => [d.d, d.leave, d.leaveNoPay]);
+    assert.deepEqual(marks, [[1, 1, 0], [2, 0.5, 0], [28, 1, 0.5], [29, 1, 1]]);
+    assert.equal(r.overLeave, 1.5);
+    assert.ok(!r.days[4].leave);
+  });
   test('the balance is for one calendar year', () => {
     const r = pay(state({ punches: fullMonth(), leave: [{ id: '901', date: '2025-12-01', days: 24 }] }));
     assert.equal(r.leaveLeft, 24);
@@ -605,6 +612,12 @@ describe('Totals', () => {
     assert.equal(R.byLocation.find(l => l.location === 'Factory').net, 45000);
     assert.equal(R.byLocation.find(l => l.location === 'Shop 1').net, 33000);
   });
+  test('staff at a location that is no longer in the list still have a line of their own', () => {
+    const S = state({ locations: ['Shop 1'], staff: [person(), person({ id: '902', location: 'Shop 1' }), person({ id: '903', location: '' })], punches: ['901', '902', '903'].flatMap(id => fullMonth({}, { id })) });
+    const R = E.computeMonth(S, SEP);
+    assert.deepEqual(R.byLocation.map(l => [l.location, l.staff]), [['Shop 1', 1], ['Factory', 1], ['', 1]]);
+    assert.equal(R.byLocation.reduce((a, l) => a + l.net, 0), R.totals.net);
+  });
   test('the year is twelve months, each the same as that month alone', () => {
     const S = state({ punches: fullMonth() }), Y = E.computeYear(S, '2026');
     assert.equal(Y.length, 12);
@@ -643,6 +656,17 @@ describe('readPunchRows', () => {
   });
   test('reads a date and a time in separate columns', () => {
     assert.deepEqual(E.readPunchRows([['Dept', 'Name', 'No.', 'Date', 'Time'], ['X', 'Test Person', '901', '22/09/2026', '08:05']]).punches, [['901', '2026-09-22T08:05:00']]);
+  });
+  describe('date and time in separate Excel columns', () => {
+    const head = ['Dept', 'Name', 'No.', 'Date', 'Time'], read = (...cells) => E.readPunchRows([head, ['X', 'Test Person', 901, ...cells]]).punches.map(p => p[1]);
+    test('Excel date and Excel time', () => assert.deepEqual(read(46287, 29134 / 86400), ['2026-09-22T08:05:34']));
+    test('Excel date and written time', () => { assert.deepEqual(read(46287, '08:05'), ['2026-09-22T08:05:00']); assert.deepEqual(read(46287, '7:05 PM'), ['2026-09-22T19:05:00']); });
+    test('written date and Excel time', () => assert.deepEqual(read('22/09/2026', 0.75), ['2026-09-22T18:00:00']));
+    test('a date that carries an empty 00:00:00', () => assert.deepEqual(read('2026-09-22 00:00:00', '08:05:34'), ['2026-09-22T08:05:34']));
+    test('exactly midnight', () => assert.deepEqual(read(46287, 0), ['2026-09-22T00:00:00']));
+    test('the Time column may be anywhere', () => assert.deepEqual(E.readPunchRows([['Time', 'Date', 'Door', 'No.'], [0.75, 46287, 'Main', 901]]).punches, [['901', '2026-09-22T18:00:00']]));
+    test('three columns with no header', () => assert.deepEqual(E.readPunchRows([[901, 46287, 0.75]]).punches, [['901', '2026-09-22T18:00:00']]));
+    test('one column with both is not disturbed by the next column', () => assert.deepEqual(E.readPunchRows([['Dept', 'Name', 'No.', 'Date/Time', 'Status'], ['X', 'A', 901, 46287.75, 0.5], ['X', 'A', 901, 46288.75, 'In']]).punches.map(p => p[1]), ['2026-09-22T18:00:00', '2026-09-23T18:00:00']));
   });
   test('reports rows with no ID or an unreadable date, and keeps the rest', () => {
     const got = E.readPunchRows([['Dept', 'Name', 'No.', 'Date/Time'], ['X', 'A', '', '22/09/2026 08:05'], ['X', 'B', '902', 'not a date'], ['', '', '', ''], ['X', 'C', '903', '22/09/2026 08:07']]);

@@ -58,13 +58,19 @@
     if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
     return y + '-' + pad(mo) + '-' + pad(d) + 'T' + pad(h) + ':' + pad(mi) + ':' + pad(s);
   }
+  /* a time held in its own cell, as Excel's part of a day or as text; '' if the cell is not a time */
+  function timeText(v) {
+    if (blank(v)) return '';
+    if (!isNaN(+v)) return +v >= 0 && +v < 1 ? serialToStamp(40000 + +v).slice(11) : '';
+    return /^\d{1,2}:\d{2}/.test(String(v).trim()) ? String(v).trim() : '';
+  }
   /* rows: array of arrays (from a spreadsheet or pasted text). Returns {punches:[[id,stamp]], bad} */
   function readPunchRows(rows) {
-    let ci = 2, cd = 3, cn = -1, start = 0;
+    let ci = 2, cd = 3, ct = -1, cn = -1, start = 0;
     for (let r = 0; r < Math.min(rows.length, 5); r++) {
       const cells = rows[r].map(c => String(c == null ? '' : c).trim().toLowerCase());
       const a = cells.findIndex(c => /^(no\.?|emp ?id|id|user ?id|ac-?no\.?)$/.test(c)), b = cells.findIndex(c => /date/.test(c));
-      if (a >= 0 && b >= 0) { ci = a; cd = b; cn = cells.findIndex(c => /^(name|employee|staff)( ?name)?$/.test(c)); start = r + 1; break; }
+      if (a >= 0 && b >= 0) { ci = a; cd = b; ct = cells.findIndex(c => /^((punch|clock) )?time$/.test(c)); cn = cells.findIndex(c => /^(name|employee|staff)( ?name)?$/.test(c)); start = r + 1; break; }
     }
     /* one machine writes every date the same way, so a date like 9/13/2026 shows that the whole file is month first */
     let dayFirst = false, monthFirst = false;
@@ -76,11 +82,12 @@
     const out = [], badRows = [], names = {};
     for (let r = start; r < rows.length; r++) {
       const row = rows[r]; if (!row || !row.some(c => !blank(c))) continue;
-      let idc = ci, dc = cd;
-      if (row.length < 4) { idc = 0; dc = 1; }
+      let idc = ci, dc = cd, tc = ct >= 0 ? ct : cd + 1;
+      if (row.length < 4) { idc = 0; dc = 1; tc = 2; }
       const idRaw = String(row[idc] == null ? '' : row[idc]).trim();
       let stamp = parseStamp(row[dc], monthFirst);
-      if (!stamp && row[dc + 1] != null) stamp = parseStamp(row[dc] + ' ' + row[dc + 1], monthFirst);
+      const time = !stamp || stamp.endsWith('T00:00:00') ? timeText(row[tc]) : '';           // a date with no time of its own
+      if (time) stamp = (stamp ? parseStamp(stamp.slice(0, 10) + ' ' + time) : parseStamp(row[dc] + ' ' + time, monthFirst)) || stamp;
       if (!idRaw || !stamp) { badRows.push(r + 1); continue; }
       const id = /^\d+(\.0+)?$/.test(idRaw) ? String(parseInt(idRaw, 10)) : idRaw;
       if (cn >= 0 && row.length >= 4 && row[cn] && !names[id]) names[id] = String(row[cn]).trim();
@@ -165,7 +172,7 @@
         if (type === 'Short leave') t.short++; if (type === 'Half day') t.half++; if (type === 'Under half day') t.under++;
         if (charged) t.lateDays++;
         t.ot += ot; t.lateMin += charged; t.extraMin += extra;
-        days.push({ d, date, dow: DOW[wd], n: cnt, tin, tout, start, end, late, ot, type, short, charged, extra, dayOff, sunPoya, informed, check, hours: (tin != null && tout != null) ? (tout - tin) / 3600 : null });
+        days.push({ leave: 0, leaveNoPay: 0, d, date, dow: DOW[wd], n: cnt, tin, tout, start, end, late, ot, type, short, charged, extra, dayOff, sunPoya, informed, check, hours: (tin != null && tout != null) ? (tout - tin) / 3600 : null });
       }
 
       /* annual leave: calendar year. An entry's days run on from its first day, skipping this person's days off,
@@ -174,7 +181,7 @@
       let usedBefore = 0, taken = 0;
       for (const l of S.leave) {
         if (String(l.id) !== id || !l.date) continue;
-        const count = (date, dd) => { if (date.slice(0, 4) !== year) return; const lm = +date.slice(5, 7); if (lm < mon) usedBefore += dd; else if (lm === mon) taken += dd; };
+        const count = (date, dd) => { if (date.slice(0, 4) !== year) return; const lm = +date.slice(5, 7); if (lm < mon) usedBefore += dd; else if (lm === mon) { taken += dd; const day = days[+date.slice(8) - 1]; if (day) day.leave += dd; } };
         let left = blank(l.days) ? 1 : num(l.days);
         if (left <= 1) { count(l.date, left); continue; }
         for (let date = l.date, tries = 0; left > 0 && date.slice(0, 7) <= ym && tries < 1000; date = nextDay(date), tries++) {
@@ -184,6 +191,8 @@
       }
       const paidLeave = Math.min(taken, Math.max(0, ent - usedBefore)), overLeave = taken - paidLeave;
       const leaveLeft = Math.max(0, ent - usedBefore - paidLeave);
+      let paidLeft = paidLeave;                          // for the payslip: which leave days are inside the balance
+      for (const d of days) if (d.leave > 0) { const paid = Math.min(d.leave, paidLeft); paidLeft -= paid; d.leaveNoPay = d.leave - paid; }
 
       /* adjustments, advances, salary in force */
       let otAdj = 0, incentive = 0, otherDed = 0, override = null; const remarks = [];
@@ -227,7 +236,8 @@
       for (const r of list) { o.basic += r.basic; o.otPay += r.otPay; o.otHours += r.otHours; o.bonus += r.bonus; o.cuts += r.noPay + r.lateDed; o.incentive += r.incentive; o.gross += r.gross; o.loan += r.loan; o.advance += r.advance; o.otherDed += r.otherDed; o.deductions += r.deductions; o.net += r.net; o.missing += r.att.missing; }
       return o;
     };
-    const byLocation = S.locations.concat(['']).map(l => ({ location: l, ...sum(rows.filter(r => r.location === l)) })).filter(x => x.location || x.staff);
+    const places = [...new Set(S.locations.concat(rows.map(r => r.location).filter(Boolean)))];   // also places no longer in the list
+    const byLocation = places.concat(['']).map(l => ({ location: l, ...sum(rows.filter(r => r.location === l)) })).filter(x => x.location || x.staff);
     return { ym, days: n, rows, totals: sum(rows), byLocation, loans, monthPunches, lastPunch };
   }
 
