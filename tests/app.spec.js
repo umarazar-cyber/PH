@@ -176,6 +176,34 @@ test('a double tap is listed as a missing punch, and adding the other time clear
   expect(db.tables.punches).toContainEqual({ staff_id: '902', punched_at: '2026-09-29T19:00:00' });
 });
 
+test('leaving after midnight on the last day of a month counts in that month', async ({ page, db }) => {
+  db.tables.punches = db.tables.punches.filter(p => !(p.staff_id === '901' && p.punched_at === '2026-09-30T19:40:00'));
+  db.tables.punches.push({ staff_id: '901', punched_at: '2026-10-01T00:30:00' }, { staff_id: '901', punched_at: '2026-10-01T09:00:00' });
+  const all = db.tables.punches.length;
+  await open(page, 'payslip');
+  const last = main(page).locator('tbody tr').last();
+  await expect(last).toContainText('00:30 (next day)');
+  await expect(last.locator('td').nth(4)).toHaveText('5.5');
+  await page.locator('#m-next').click();
+  await expect(main(page).locator('tbody tr').first().locator('td').nth(1)).toHaveText('09:00');
+  await show(page, 'punches');
+  await page.locator('#punch-who').selectOption('901');
+  await expect(main(page).locator('[data-act="del-punch"]')).toHaveCount(2);   // the list shows punches on the date they were made
+  await main(page).locator('[data-act="del-punch"]').first().click();
+  await saved(page);
+  expect(db.tables.punches).toHaveLength(all - 1);
+  expect(punchCount(db, '2026-09')).toBe(116);
+});
+
+test('a missing punch filled in as 00:30 is saved on the next date', async ({ page, db }) => {
+  await open(page, 'attendance');
+  await page.locator('#fix-0').fill('00:30');
+  await main(page).locator('[data-act="fix"]').click();
+  await expect(main(page)).not.toContainText('to check');
+  await saved(page);
+  expect(db.tables.punches).toContainEqual({ staff_id: '902', punched_at: '2026-09-30T00:30:00' });
+});
+
 /* ---------- staff ---------- */
 test('staff salary, shift, location and category are saved and survive a reload', async ({ page, db }) => {
   await open(page, 'staff');

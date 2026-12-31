@@ -205,6 +205,44 @@ describe('Overtime', () => {
   });
 });
 
+describe('Work past midnight: a punch before 5:00 belongs to the day before', () => {
+  const month = extra => pay(state({ punches: fullMonth({ 8: ['09:00'], 9: ['09:50', '19:00'] }).concat(extra) }));
+  test('9:00 to 00:30 is 5.5 hours of overtime, and the next day keeps its own lateness', () => {
+    const r = month(punch(9, ['00:30']));
+    assert.equal(r.days[7].ot, 5.5);
+    assert.equal(r.days[7].check, '');
+    assert.equal(r.days[8].late, 50);
+    assert.equal(r.lateMin, 60);
+    assert.equal(r.otPay, 825);
+    assert.equal(E.hhmm(r.days[7].tout), '00:30 (next day)');
+    assert.equal(E.hhmm(r.days[8].tin), '09:50');
+  });
+  test('04:59 is the day before; 05:00 is the day itself', () => {
+    const before = month(punch(9, ['04:59'])), after = month(punch(9, ['05:00']));
+    assert.equal(before.days[7].ot, 9.5);
+    assert.equal(before.days[8].late, 50);
+    assert.equal(after.days[7].check, 'Missing punch');
+    assert.equal(after.days[8].late, 0);
+  });
+  test('it carries over the end of a month and of a year', () => {
+    const S = state({ punches: [...punch(30, ['09:00']), ...punch(1, ['00:30'], { ym: OCT }), ...punch(31, ['09:00'], { ym: '2026-12' }), ...punch(1, ['01:00'], { ym: '2027-01' })] });
+    assert.equal(pay(S, SEP).days[29].ot, 5.5);
+    assert.equal(pay(S, OCT).days[0].n, 0);
+    assert.equal(pay(S, '2026-12').days[30].ot, 6);
+    assert.equal(pay(S, '2027-01').days[0].n, 0);
+  });
+  test('Saturday night into Sunday is Saturday overtime, not Sunday work', () => {
+    const r = pay(state({ staff: [person({ shift: 'S3' })], punches: punch(5, ['07:30']).concat(punch(6, ['00:30'])) }));
+    assert.equal(r.days[4].ot, 8);
+    assert.equal(r.days[5].n, 0);
+  });
+  test('taps on each side of midnight, 3 minutes apart, are one punch', () => {
+    const r = pay(state({ punches: punch(8, ['23:58']).concat(punch(9, ['00:01'])) }));
+    assert.equal(r.days[7].check, 'Missing punch');
+    assert.equal(r.days[8].n, 0);
+  });
+});
+
 describe('Sundays and Poya days', () => {
   const poya = [{ date: date(8), name: 'Test Poya' }];     // a Tuesday
 

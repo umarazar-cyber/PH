@@ -6,19 +6,22 @@
   const num = v => (v === '' || v == null || isNaN(+v)) ? 0 : +v;
   const blank = v => v === '' || v == null;
   const secs = t => { if (!t) return null; const p = String(t).split(':'); return (+p[0]) * 3600 + (+p[1] || 0) * 60 + (+p[2] || 0); };
-  const hhmm = s => s == null ? '' : pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s % 3600 / 60));
+  const hhmm = s => s == null ? '' : pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + (s >= 86400 ? ' (next day)' : '');
   const daysIn = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); };
   const monthsBetween = (a, b) => { const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number); return (by - ay) * 12 + bm - am; };
   const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const dow = date => { const [y, m, d] = date.split('-').map(Number); return new Date(y, m - 1, d).getDay(); };
-  const nextDay = date => { const [y, m, d] = date.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10); };
+  const addDays = (date, k) => { const [y, m, d] = date.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + k)).toISOString().slice(0, 10); };
+  const nextDay = date => addDays(date, 1);
+  const DAY_STARTS = '05:00';            // a punch before this belongs to the day before: someone who worked past midnight
   /* whole 30-minute (or other) blocks, returned in hours */
   const blockHours = (sec, blk) => Math.floor(Math.max(0, Math.round(sec / 60)) / blk) * blk / 60;
 
   function indexPunches(punches) {
     const m = new Map();
     for (const p of punches) {
-      const ts = p[1], key = p[0] + '|' + ts.slice(0, 10), s = secs(ts.slice(11));
+      const ts = p[1], past = ts.slice(11, 16) < DAY_STARTS;
+      const key = p[0] + '|' + (past ? addDays(ts.slice(0, 10), -1) : ts.slice(0, 10)), s = secs(ts.slice(11)) + (past ? 86400 : 0);
       const e = m.get(key);
       if (!e) m.set(key, { n: 1, min: s, max: s });
       else { e.n++; if (s < e.min) e.min = s; if (s > e.max) e.max = s; }
@@ -235,7 +238,7 @@
     return months;
   }
 
-  const api = { computeMonth, computeYear, computeLoans, indexPunches, readPunchRows, parseStamp, serialToStamp, daysIn, hhmm, secs, num, blank, pad, monthsBetween };
+  const api = { computeMonth, computeYear, computeLoans, indexPunches, readPunchRows, parseStamp, serialToStamp, nextDay, DAY_STARTS, daysIn, hhmm, secs, num, blank, pad, monthsBetween };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.PayrollEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

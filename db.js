@@ -111,8 +111,8 @@
       }
       return out;
     },
-    async loadPunches(ym) {
-      const rows = await all(() => sb.from('punches').select('staff_id,punched_at').gte('punched_at', ym + '-01T00:00:00').lt('punched_at', nextMonth(ym) + '-01T00:00:00').order('punched_at').order('staff_id'));
+    async loadPunches(ym) {                          // up to 5:00 on the 1st of the next month, which still belongs to this month's last day
+      const rows = await all(() => sb.from('punches').select('staff_id,punched_at').gte('punched_at', ym + '-01T00:00:00').lt('punched_at', nextMonth(ym) + '-01T05:00:00').order('punched_at').order('staff_id'));
       return rows.map(r => [String(r.staff_id), String(r.punched_at).slice(0, 19).replace(' ', 'T')]);
     },
     async countPunches(year) {
