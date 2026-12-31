@@ -89,7 +89,7 @@
     loans: { title: 'Loans', help: 'One row per loan. The instalment comes off every month from the first deduction month until the loan is cleared.',
       cols: [{ k: 'no', l: 'Loan no', t: 'text' }, { k: 'id', l: 'Staff', t: 'staff', req: 1 }, { k: 'date', l: 'Loan date', t: 'date' }, { k: 'amount', l: 'Amount (LKR)', t: 'num', req: 1 }, { k: 'instalment', l: 'Monthly instalment', t: 'num', req: 1 }, { k: 'first', l: 'First deduction month', t: 'month', req: 1 }, { k: 'extra', l: 'Repaid outside payroll', t: 'num' }],
       extra: [['Balance before', (r, i, R) => money(R.loans[i].before)], ['Deducted this month', (r, i, R) => money(R.loans[i].deduct)], ['Balance after', (r, i, R) => money(R.loans[i].after)], ['Status', (r, i, R) => pill(R.loans[i].status, R.loans[i].status === 'Active' ? 'acc' : 'good')]] },
-    salaryChanges: { title: 'Pay changes', help: 'When someone\'s pay changes, add a row here. Earlier months keep the old salary.',
+    salaryChanges: { title: 'Pay changes', help: 'When someone\'s pay changes, add a row here. Earlier months keep the old salary. Leave the allowance blank if it stays the same, or enter 0 to remove it.',
       cols: [{ k: 'id', l: 'Staff', t: 'staff', req: 1 }, { k: 'from', l: 'From month', t: 'month', req: 1 }, { k: 'basic', l: 'New basic (LKR)', t: 'num', req: 1 }, { k: 'allowance', l: 'New allowance (LKR)', t: 'num' }, { k: 'note', l: 'Note', t: 'text' }] }
   };
   function field(c, v, attr) {

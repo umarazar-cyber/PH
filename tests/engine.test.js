@@ -501,6 +501,19 @@ describe('Loans, advances and pay changes', () => {
     assert.equal(pay(S, OCT).dailyRate, 1600);
     assert.equal(pay(S, '2027-01').basic, 48000);
   });
+  describe('a blank allowance on a pay change means no change', () => {
+    const at = (changes, ...months) => { const S = state({ staff: [person({ allowance: 1000 })], salaryChanges: changes.map(([from, basic, allowance]) => ({ id: '901', from, basic, allowance })) }); return months.map(ym => { const r = pay(S, ym); return [r.basic, r.allowance]; }); };
+    const first = ['2026-07', 45000, 5000], second = ['2026-09', 50000, ''];
+    test('it keeps the allowance from the pay change before', () => {
+      const want = [[42000, 1000], [45000, 5000], [50000, 5000], [50000, 5000]];
+      assert.deepEqual(at([first, second], '2026-06', '2026-08', SEP, OCT), want);
+      assert.deepEqual(at([second, first], '2026-06', '2026-08', SEP, OCT), want);     // entered in the other order
+    });
+    test('with no earlier change it keeps the allowance on the Staff screen', () => assert.deepEqual(at([second], SEP), [[50000, 1000]]));
+    test('0 removes the allowance, and a later blank keeps it removed', () => assert.deepEqual(at([first, ['2026-08', 46000, 0], second], '2026-07', '2026-08', SEP), [[45000, 5000], [46000, 0], [50000, 0]]));
+    test('several blanks in a row keep the last amount', () => assert.deepEqual(at([first, second, [OCT, 52000, '']], OCT), [[52000, 5000]]));
+    test('for two changes in the same month, the one entered last counts', () => assert.deepEqual(at([[SEP, 47000, 2000], [SEP, 48000, 3000]], SEP), [[48000, 3000]]));
+  });
   test('the latest pay change in force wins, whatever order they were entered in', () => {
     const S = state({ salaryChanges: [{ id: '901', from: '2026-09', basic: 50000, allowance: 1500 }, { id: '901', from: '2026-07', basic: 45000, allowance: 1000 }] });
     assert.deepEqual([pay(S, '2026-08').basic, pay(S, '2026-08').allowance], [45000, 1000]);

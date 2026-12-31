@@ -191,10 +191,8 @@
       let advance = 0;
       for (const a of S.advances) if (String(a.id) === id && a.date && a.date.slice(0, 7) === ym) advance += num(a.amount);
       let basic = num(e.basic), allowance = num(e.allowance), rateFrom = '';
-      for (const c of S.salaryChanges) {
-        if (String(c.id) !== id || !c.from || c.from > ym || c.from < rateFrom) continue;
-        rateFrom = c.from; basic = num(c.basic); if (!blank(c.allowance)) allowance = num(c.allowance); else allowance = num(e.allowance);
-      }
+      const changes = S.salaryChanges.filter(c => String(c.id) === id && c.from && c.from <= ym).sort((a, b) => a.from < b.from ? -1 : a.from > b.from ? 1 : 0);
+      for (const c of changes) { rateFrom = c.from; basic = num(c.basic); if (!blank(c.allowance)) allowance = num(c.allowance); }   // blank = no change
 
       const required = n - t.off;
       const absentAuto = Math.max(0, required - t.presentWork - taken) + t.under * st.underHalfDays;
