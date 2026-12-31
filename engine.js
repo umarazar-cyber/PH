@@ -32,16 +32,21 @@
     const d = new Date(Date.UTC(1899, 11, 30) + day * 86400000);
     return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) + 'T' + pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60);
   }
-  function parseStamp(v) {
+  const MON = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const named = (all, d, name, y) => { const i = MON.indexOf(name.slice(0, 3).toLowerCase()); return i < 0 ? all : (y.length === 2 ? '20' + y : y) + '-' + (i + 1) + '-' + d; };
+  /* 01/09/2026 is read as day/month unless monthFirst is set */
+  function parseStamp(v, monthFirst) {
     if (typeof v === 'number' && isFinite(v)) return v > 20000 ? serialToStamp(v) : null;
-    const t = String(v == null ? '' : v).trim();
+    const t = String(v == null ? '' : v).trim()
+      .replace(/^(\d{1,2})[-\/ ]([a-z]{3,9})[-\/ ,]+(\d{4}|\d{2})(?!\d)/i, named)                                  // 22-Sep-2026
+      .replace(/^([a-z]{3,9})[- ]+(\d{1,2})[- ,]+(\d{4})(?!\d)/i, (all, name, d, y) => named(all, d, name, y));   // Sep 22, 2026
     if (/^\d{5}(\.\d+)?$/.test(t)) return serialToStamp(+t);
     let m = t.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)?/i), y, mo, d, h, mi, s, ap;
     if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; h = +m[4]; mi = +m[5]; s = +(m[6] || 0); ap = m[7]; }
     else {
       m = t.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)?/i);
       if (!m) return null;
-      d = +m[1]; mo = +m[2]; y = +m[3]; h = +m[4]; mi = +m[5]; s = +(m[6] || 0); ap = m[7];
+      d = +m[monthFirst ? 2 : 1]; mo = +m[monthFirst ? 1 : 2]; y = +m[3]; h = +m[4]; mi = +m[5]; s = +(m[6] || 0); ap = m[7];
       if (y < 100) y += 2000;
       if (mo > 12 && d <= 12) { const x = d; d = mo; mo = x; }   // month/day order
     }
@@ -57,14 +62,21 @@
       const a = cells.findIndex(c => /^(no\.?|emp ?id|id|user ?id|ac-?no\.?)$/.test(c)), b = cells.findIndex(c => /date/.test(c));
       if (a >= 0 && b >= 0) { ci = a; cd = b; cn = cells.findIndex(c => /^(name|employee|staff)( ?name)?$/.test(c)); start = r + 1; break; }
     }
+    /* one machine writes every date the same way, so a date like 9/13/2026 shows that the whole file is month first */
+    let dayFirst = false, monthFirst = false;
+    for (let r = start; r < rows.length; r++) {
+      const row = rows[r], m = row && String(row[row.length < 4 ? 1 : cd]).trim().match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.]\d{2,4}/);
+      if (m) { if (+m[1] > 12) dayFirst = true; else if (+m[2] > 12) monthFirst = true; }
+    }
+    if (dayFirst) monthFirst = false;
     const out = [], badRows = [], names = {};
     for (let r = start; r < rows.length; r++) {
       const row = rows[r]; if (!row || !row.some(c => !blank(c))) continue;
       let idc = ci, dc = cd;
       if (row.length < 4) { idc = 0; dc = 1; }
       const idRaw = String(row[idc] == null ? '' : row[idc]).trim();
-      let stamp = parseStamp(row[dc]);
-      if (!stamp && row[dc + 1] != null) stamp = parseStamp(row[dc] + ' ' + row[dc + 1]);
+      let stamp = parseStamp(row[dc], monthFirst);
+      if (!stamp && row[dc + 1] != null) stamp = parseStamp(row[dc] + ' ' + row[dc + 1], monthFirst);
       if (!idRaw || !stamp) { badRows.push(r + 1); continue; }
       const id = /^\d+(\.0+)?$/.test(idRaw) ? String(parseInt(idRaw, 10)) : idRaw;
       if (cn >= 0 && row.length >= 4 && row[cn] && !names[id]) names[id] = String(row[cn]).trim();

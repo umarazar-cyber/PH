@@ -312,7 +312,7 @@
     else if (t.id === 'punch-file' && t.files[0]) {
       const file = t.files[0];
       if (!window.XLSX) { importMsg = 'The file reader did not load. Paste the rows instead.'; render(); return; }
-      file.arrayBuffer().then(buf => { const wb = XLSX.read(buf, { type: 'array' }); addPunches(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' }), file.name); })
+      file.arrayBuffer().then(buf => { const wb = XLSX.read(buf, { type: 'array', raw: true });   /* raw: leave dates in text files as written; otherwise 01/09 becomes 9 January */ addPunches(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' }), file.name); })
         .catch(() => { importMsg = '<b>Could not read ' + esc(file.name) + '.</b> Open it in Excel, copy the rows and paste them instead.'; render(); });
     }
   });

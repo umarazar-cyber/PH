@@ -445,6 +445,8 @@ describe('parseStamp', () => {
     ['Excel date serial held as text', '46287.5', '2026-09-22T12:00:00'],
     ['day/month/year', '22/09/2026 08:05:34', '2026-09-22T08:05:34'],
     ['year-month-day, one-digit hour', '2026-09-22 8:05', '2026-09-22T08:05:00'],
+    ['month name', '22-Sep-2026 08:05', '2026-09-22T08:05:00'],
+    ['month name first', 'September 1, 2026 8:05 AM', '2026-09-01T08:05:00'],
     ['PM', '22/09/2026 7:10:05 PM', '2026-09-22T19:10:05'],
     ['12 PM is noon', '22/09/2026 12:15 PM', '2026-09-22T12:15:00'],
     ['12 AM is midnight', '22/09/2026 12:15 AM', '2026-09-22T00:15:00']
@@ -471,6 +473,11 @@ describe('readPunchRows', () => {
     assert.deepEqual(got.bad, [2, 3]);             // row numbers as seen in the spreadsheet; the empty row is ignored
     assert.deepEqual(got.punches, [['903', '2026-09-22T08:07:00']]);
   });
+  const stamps = (...dates) => E.readPunchRows(dates.map(d => ['901', d])).punches.map(p => p[1].slice(0, 10));
+  test('day first is the normal reading', () => assert.deepEqual(stamps('01/09/2026 08:55', '12/09/2026 08:55', '13/09/2026 08:55'), ['2026-09-01', '2026-09-12', '2026-09-13']));
+  test('day first is assumed when nothing in the file can tell', () => assert.deepEqual(stamps('01/09/2026 08:55', '02/09/2026 08:55'), ['2026-09-01', '2026-09-02']));
+  test('one date that can only be month first makes the whole file month first', () => assert.deepEqual(stamps('9/1/2026 08:55', '9/12/2026 08:55', '9/13/2026 08:55'), ['2026-09-01', '2026-09-12', '2026-09-13']));
+  test('a file with both kinds keeps day first for the unclear dates', () => assert.deepEqual(stamps('01/09/2026 08:55', '13/09/2026 08:55', '9/14/2026 08:55'), ['2026-09-01', '2026-09-13', '2026-09-14']));
   test('treats 0901 and 901.0 as staff 901', () => {
     assert.deepEqual(E.readPunchRows([['0901', '2026-09-22 8:05'], ['901.0', '2026-09-22 9:05']]).punches.map(p => p[0]), ['901', '901']);
   });

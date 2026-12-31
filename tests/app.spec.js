@@ -147,6 +147,24 @@ test('an Excel file can be imported, and unreadable rows are reported', async ({
   expect(db.tables.punches).toContainEqual({ staff_id: '902', punched_at: '2026-09-29T18:00:00' });
 });
 
+const csv = (dates, sep = ',') => ['Dept', 'Name', 'No.', 'Date/Time'].join(sep) + '\n' + dates.map(d => ['X', 'Test Person Two', '0902', d].join(sep)).join('\n') + '\n';
+for (const [what, name, body] of [
+  ['CSV with the day first', 'a.csv', csv(['01/07/2026 08:55', '12/07/2026 19:05:10', '13/07/2026 08:58'])],
+  ['CSV with the month first', 'b.csv', csv(['7/1/2026 8:55', '7/12/2026 7:05:10 PM', '7/13/2026 8:58'])],
+  ['CSV with the year first', 'c.csv', csv(['2026-07-01 08:55', '2026-07-12 19:05:10', '2026-07-13 08:58'])],
+  ['CSV with month names', 'd.csv', csv(['01-Jul-2026 08:55', '12-Jul-2026 19:05:10', '13-Jul-2026 08:58'])],
+  ['CSV with semicolons', 'e.csv', csv(['01/07/2026 08:55', '12/07/2026 19:05:10', '13/07/2026 08:58'], ';')],
+  ['.xls file that is really a text table', 'f.xls', csv(['01/07/2026 08:55', '12/07/2026 19:05:10', '13/07/2026 08:58'], '\t')],
+  ['.xls file that is really a web page', 'g.xls', '<html><body><table>' + csv(['01/07/2026 08:55', '12/07/2026 19:05:10', '13/07/2026 08:58']).trim().split('\n').map(r => '<tr>' + r.split(',').map(c => `<td>${c}</td>`).join('') + '</tr>').join('') + '</table></body></html>']
+]) test(`import: ${what} lands on the right dates`, async ({ page, db }) => {
+  await open(page, 'punches');
+  const before = db.tables.punches.length;
+  await page.locator('#punch-file').setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(body) });
+  await expect(main(page)).toContainText('Added 3 punches from ' + name + ', dated 01 Jul 2026 to 13 Jul 2026.');
+  await saved(page);
+  expect(db.tables.punches.slice(before)).toEqual(['2026-07-01T08:55:00', '2026-07-12T19:05:10', '2026-07-13T08:58:00'].map(punched_at => ({ staff_id: '902', punched_at })));
+});
+
 /* ---------- staff ---------- */
 test('staff salary, shift, location and category are saved and survive a reload', async ({ page, db }) => {
   await open(page, 'staff');
