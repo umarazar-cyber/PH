@@ -72,8 +72,28 @@ describe('A month with nothing unusual', () => {
     assert.equal(r.net, 44080 - 5250);
   });
 
-  test('someone marked not active is left out', () => {
-    assert.equal(E.computeMonth(state({ staff: [person({ active: false })] }), SEP).rows.length, 0);
+  describe('someone marked not active', () => {
+    const left = o => state({ staff: [person(), person({ id: '902', active: false })], ...o });
+    test('is left out of months where they have no punches', () => {
+      const S = left({ punches: fullMonth({}, { id: '902' }).concat(fullMonth({}, { ym: OCT })) });
+      assert.deepEqual(E.computeMonth(S, OCT).rows.map(r => r.id), ['901']);
+      assert.deepEqual(E.computeMonth(S, '2026-08').rows.map(r => r.id), ['901']);
+    });
+    test('still shows in a month they worked, with the same pay as before', () => {
+      const S = left({ punches: fullMonth({}, { id: '902' }) }), now = E.computeMonth(S, SEP);
+      S.staff[1].active = true;
+      assert.deepEqual(now, E.computeMonth(S, SEP));
+      assert.equal(now.rows[1].net, 45000);
+    });
+    test('one punch in the month is enough, on its first or last day', () => {
+      for (const d of [1, 30]) assert.equal(pay(left({ punches: punch(d, ['09:00'], { id: '902' }) }), SEP, '902').att.present, 1);
+    });
+    test('in their last month, working days after they left are no-pay', () => {
+      const gone = {}; for (let d = 11; d <= 30; d++) gone[d] = [];
+      const r = pay(left({ punches: fullMonth(gone, { id: '902' }) }), SEP, '902');
+      assert.equal(r.noPayDays, 20);
+      assert.equal(r.net, 14000);
+    });
   });
 });
 

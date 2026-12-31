@@ -112,7 +112,9 @@
     const rows = [];
 
     for (const e of S.staff) {
-      if (blank(e.id) || e.active === false) continue;
+      if (blank(e.id)) continue;
+      /* someone who has left still shows in the months they worked */
+      if (e.active === false && !Array.from({ length: n }, (_, i) => e.id + '|' + ym + '-' + pad(i + 1)).some(k => idx.has(k))) continue;
       const id = String(e.id), sh = shiftBy[e.shift] || null;
       const loc = String(e.location || '').toLowerCase(), cat = String(e.category || '').toLowerCase();
       const sStart = sh ? secs(sh.start) : null, sEndN = sh ? secs(sh.end) : null;

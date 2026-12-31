@@ -187,6 +187,33 @@ test('staff salary, shift, location and category are saved and survive a reload'
   for (const k in values) await expect(page.locator('#staff-0-' + k)).toHaveValue(String(values[k]));
 });
 
+test('someone who has left still shows in the months they worked, and only those', async ({ page, db }) => {
+  await open(page, 'payroll');
+  const row = main(page).locator('tr[data-id="902"]');
+  const before = await row.locator('td.net').textContent();
+  await show(page, 'staff');
+  await page.locator('#staff-1-active').uncheck();
+  await saved(page);
+  expect(db.tables.staff[1].active).toBe(false);
+  await show(page, 'payroll');
+  await expect(row.locator('td.net')).toHaveText(before);
+  await show(page, 'year');
+  const line = main(page).locator('table').nth(1).locator('tbody tr', { hasText: 'Test Person Two' });
+  await expect(line.locator('td').nth(9)).toHaveText(before);                  // September
+  await expect(line.locator('td').nth(8)).toHaveText('·');                     // August: no punches of theirs
+  await show(page, 'payroll');
+  await page.locator('#m-prev').click();
+  await expect(main(page).locator('tr[data-id="901"]')).toBeVisible();
+  await expect(row).toHaveCount(0);
+});
+
+test('someone who has left and did not work this year is not on the Year screen', async ({ page, db }) => {
+  db.tables.staff.push({ ...db.tables.staff[0], id: '909', name: 'Test Person Gone', active: false });
+  await open(page, 'year');
+  await expect(main(page).locator('table')).toHaveCount(2);
+  await expect(main(page)).not.toContainText('Test Person Gone');
+});
+
 /* ---------- the editable lists ---------- */
 const LISTS = [
   { name: 'daysOff', screen: 'calendar', table: 'days_off', add: { date: '2026-09-06', applies: 'Factory', reason: 'Test' }, row: { date: '2026-09-06', applies_to: 'Factory', reason: 'Test' }, edit: ['applies', 'Office', 'applies_to', 'Office'] },
