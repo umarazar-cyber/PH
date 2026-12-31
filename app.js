@@ -44,7 +44,7 @@
   async function ensureMonths(list) {
     const need = list.filter(m => !loaded.has(m)); if (!need.length) return;
     const got = await Promise.all(need.map(m => DB.loadPunches(m))), have = new Set(S.punches.map(p => p[0] + '|' + p[1]));
-    got.forEach((rows, i) => { rows.forEach(p => { const k = p[0] + '|' + p[1]; if (!have.has(k)) { have.add(k); S.punches.push(p); } }); loaded.add(need[i]); });
+    got.forEach((rows, i) => { rows.forEach(p => { const k = p[0] + '|' + p[1]; if (!have.has(k)) { have.add(k); S.punches.push(p); } }); DB.notePunches(rows); loaded.add(need[i]); });
     pIndex = null; cache = {};
   }
   const yearMonths = () => Array.from({ length: 12 }, (_, i) => S.month.slice(0, 4) + '-' + E.pad(i + 1));
@@ -52,6 +52,8 @@
     if (!DB) { store.save(S); return; }
     rememberMonth(); DB.save(S, punchesChanged).then(() => { if (punchesChanged) refreshCounts(); });
   }
+  /* Undo for a deleted month: put its punches back without dropping any added since */
+  function restorePunches(rows) { const have = new Set(S.punches.map(p => p[0] + '|' + p[1])); S.punches = S.punches.concat(rows.filter(p => !have.has(p[0] + '|' + p[1]))); commit(true); }
   function commit(punchesChanged) { cache = {}; if (punchesChanged) pIndex = null; persist(punchesChanged); render(); }
 
   /* ---------- small UI helpers ---------- */
@@ -345,10 +347,10 @@
     else if (act === 'sign-out') { DB.signOut().then(() => { S = null; loaded.clear(); showLogin(); }); }
     else if (act === 'del-month' && DB) {
       if (armed !== 'm' + d.ym) { armed = 'm' + d.ym; render(); return; } armed = ''; const ym = d.ym;
-      ensureMonths([ym]).then(() => { const old = S.punches.slice(); return DB.deletePunchMonth(ym).then(() => { S.punches = old.filter(p => p[1].slice(0, 7) !== ym); commit(true); toast('Deleted the punches for ' + mlabel(ym) + '.', () => { S.punches = old; commit(true); }); }); })
+      ensureMonths([ym]).then(() => DB.deletePunchMonth(ym)).then(() => { const gone = S.punches.filter(p => p[1].slice(0, 7) === ym); S.punches = S.punches.filter(p => p[1].slice(0, 7) !== ym); commit(true); toast('Deleted the punches for ' + mlabel(ym) + '.', () => restorePunches(gone)); })
         .catch(e => toast('Could not delete: ' + (e.message || e)));
     }
-    else if (act === 'del-month') { if (armed !== 'm' + d.ym) { armed = 'm' + d.ym; render(); return; } armed = ''; const old = S.punches; S.punches = old.filter(p => p[1].slice(0, 7) !== d.ym); commit(true); toast('Deleted the punches for ' + mlabel(d.ym) + '.', () => { S.punches = old; commit(true); }); }
+    else if (act === 'del-month') { if (armed !== 'm' + d.ym) { armed = 'm' + d.ym; render(); return; } armed = ''; const gone = S.punches.filter(p => p[1].slice(0, 7) === d.ym); S.punches = S.punches.filter(p => p[1].slice(0, 7) !== d.ym); commit(true); toast('Deleted the punches for ' + mlabel(d.ym) + '.', () => restorePunches(gone)); }
     else if (act === 'fix') { const v = $('fix-' + d.k).value; if (!v) { toast('Enter the time first.'); return; } S.punches.push([d.id, d.date + 'T' + v + ':00']); commit(true); }
     else if (act === 'paste-import') { const txt = $('punch-paste').value; if (!txt.trim()) { toast('Paste the rows first.'); return; } addPunches(txt.split(/\r?\n/).map(l => l.includes('\t') ? l.split('\t') : l.split(',')), 'the pasted rows'); }
     else if (act === 'goto-month') { importMsg = ''; setMonth(d.ym); }

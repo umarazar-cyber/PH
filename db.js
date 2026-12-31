@@ -31,7 +31,9 @@
   const nextMonth = ym => { let y = +ym.slice(0, 4), m = +ym.slice(5) + 1; if (m > 12) { m = 1; y++; } return y + '-' + String(m).padStart(2, '0'); };
 
   const snap = {};                                    // table -> Map(key -> row as JSON), as last saved
-  let punchKeys = new Set(), chain = Promise.resolve(), dirtyPunches = false, statusCb = () => { };
+  /* punchKeys: punches known to be in the database AND held by the app. One that is here but missing from the app's list was
+     deleted by the user, so a punch may only be added here once the app has it (see notePunches). */
+  let punchKeys = new Set(), chain = Promise.resolve(), saves = 0, dirtyPunches = false, statusCb = () => { };
   const remember = (table, pk, rows) => snap[table] = new Map(rows.map(r => [String(r[pk]), JSON.stringify(r)]));
 
   const staffRow = s => { const o = {}; STAFF.forEach(k => o[k] = nul(s[k])); o.id = String(s.id); o.name = s.name || ''; o.active = s.active !== false; return o; };
@@ -58,12 +60,24 @@
       await syncTable(table, 'id', S[name].map(r => listRow(map, r)));
     }
     if (dirtyPunches) {
-      const now = new Set(S.punches.map(p => p[0] + '|' + p[1])), adds = [], dels = {};
-      for (const k of now) if (!punchKeys.has(k)) { const i = k.lastIndexOf('|'); adds.push({ staff_id: k.slice(0, i), punched_at: k.slice(i + 1) }); }
-      for (const k of punchKeys) if (!now.has(k)) { const i = k.lastIndexOf('|'); (dels[k.slice(0, i)] = dels[k.slice(0, i)] || []).push(k.slice(i + 1)); }
-      for (const id in dels) for (let i = 0; i < dels[id].length; i += 100) await ok(sb.from('punches').delete().eq('staff_id', id).in('punched_at', dels[id].slice(i, i + 100)));
-      for (let i = 0; i < adds.length; i += 1000) await ok(sb.from('punches').upsert(adds.slice(i, i + 1000), { onConflict: 'staff_id,punched_at', ignoreDuplicates: true }));
-      punchKeys = now; dirtyPunches = false;
+      dirtyPunches = false;                           // cleared first: a change made while this save runs sets it again
+      try { await pushPunches(S); } catch (e) { dirtyPunches = true; throw e; }
+    }
+  }
+  async function pushPunches(S) {
+    const now = new Set(S.punches.map(p => p[0] + '|' + p[1])), adds = [], dels = {};
+    const row = k => { const i = k.lastIndexOf('|'); return { staff_id: k.slice(0, i), punched_at: k.slice(i + 1) }; };
+    for (const k of now) if (!punchKeys.has(k)) adds.push(k);
+    for (const k of punchKeys) if (!now.has(k)) { const r = row(k); (dels[r.staff_id] = dels[r.staff_id] || []).push(k); }
+    for (const id in dels) for (let i = 0; i < dels[id].length; i += 100) {
+      const part = dels[id].slice(i, i + 100);
+      await ok(sb.from('punches').delete().eq('staff_id', id).in('punched_at', part.map(k => row(k).punched_at)));
+      part.forEach(k => punchKeys.delete(k));
+    }
+    for (let i = 0; i < adds.length; i += 1000) {
+      const part = adds.slice(i, i + 1000);
+      await ok(sb.from('punches').upsert(part.map(row), { onConflict: 'staff_id,punched_at', ignoreDuplicates: true }));
+      part.forEach(k => punchKeys.add(k));
     }
   }
 
@@ -71,11 +85,14 @@
     onStatus(cb) { statusCb = cb; },
     async user() { const { data } = await sb.auth.getSession(); return data && data.session ? data.session.user : null; },
     async signIn(email, password) { const { data, error } = await sb.auth.signInWithPassword({ email, password }); if (error) throw new Error(error.message); return data.user; },
-    async signOut() { await sb.auth.signOut(); },
+    async signOut() { await chain; await sb.auth.signOut(); },   // let a running save finish first
+    /* the app calls this at the moment it adds loaded punches to its own list */
+    notePunches(rows) { rows.forEach(p => punchKeys.add(p[0] + '|' + p[1])); },
     async allowed() { const d = await ok(sb.from('app_users').select('user_id')); return d.length > 0; },
 
     /* everything except punches */
     async load() {
+      punchKeys = new Set(); dirtyPunches = false;    // a fresh start: the app holds no punches yet
       const out = {};
       const set = await ok(sb.from('settings').select('*'));
       if (set[0] && set[0].data) { const d = Object.assign({}, set[0].data); if (Array.isArray(d.locations)) out.locations = d.locations; delete d.locations; out.settings = d; remember('settings', 'id', [{ id: 1, data: set[0].data }]); }
@@ -96,9 +113,7 @@
     },
     async loadPunches(ym) {
       const rows = await all(() => sb.from('punches').select('staff_id,punched_at').gte('punched_at', ym + '-01T00:00:00').lt('punched_at', nextMonth(ym) + '-01T00:00:00').order('punched_at').order('staff_id'));
-      const out = rows.map(r => [String(r.staff_id), String(r.punched_at).slice(0, 19).replace(' ', 'T')]);
-      out.forEach(p => punchKeys.add(p[0] + '|' + p[1]));
-      return out;
+      return rows.map(r => [String(r.staff_id), String(r.punched_at).slice(0, 19).replace(' ', 'T')]);
     },
     async countPunches(year) {
       const out = {};
@@ -117,7 +132,8 @@
     save(S, punchesChanged) {
       if (punchesChanged) dirtyPunches = true;
       statusCb('saving');
-      chain = chain.then(() => push(S)).then(() => statusCb('saved'), e => statusCb('error', e.message || String(e)));
+      const n = ++saves, tell = (st, msg) => { if (n === saves) statusCb(st, msg); };   // only the last save in the queue reports
+      chain = chain.then(() => push(S)).then(() => tell('saved'), e => tell('error', e.message || String(e)));
       return chain;
     }
   };

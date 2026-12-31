@@ -39,7 +39,7 @@ const test = base.extend({
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.clock.setFixedTime(new Date('2026-09-30T10:00:00'));             // so the app opens on September 2026
-    await page.exposeFunction('__fakeDb', (kind, ...args) => db[kind](...args));
+    await page.exposeFunction('__fakeDb', (kind, ...args) => kind === 'query' ? db.slowQuery(...args) : db.auth(...args));
     await page.addInitScript(installClient);
     /* the app's own files come from disk, SheetJS from the tests folder; every other address is blocked */
     await page.route('**/*', route => {
@@ -301,6 +301,115 @@ test('deleting a month\'s punches removes them, and Undo restores them', async (
   await expect(button).toBeVisible();
   await saved(page);
   expect(db.tables.punches.map(p => p.staff_id + p.punched_at).sort()).toEqual(before);
+});
+
+/* ---------- punches must never be lost ---------- */
+async function addPunch(page, who, day, time) {
+  await page.locator('#punch-who').selectOption(who);
+  await page.locator('#add-punch-date').fill(day);
+  await page.locator('#add-punch-time').fill(time);
+  await page.locator('#add-punch button').click();
+}
+const isUpsert = table => q => q.table === table && q.op === 'upsert';
+
+test('signing out and in again, then adding a punch, keeps the other months', async ({ page, db }) => {
+  await open(page, 'year');
+  await expect(main(page).locator('table')).toHaveCount(2);                    // every month has been loaded
+  await show(page, 'setup');
+  await page.locator('[data-act="sign-out"]').click();
+  await signIn(page);
+  await show(page, 'punches');
+  await addPunch(page, '902', '2026-09-30', '09:00');
+  await saved(page);
+  expect(punchCount(db, '2026-08')).toBe(6);
+  expect(punchCount(db, '2026-09')).toBe(118);
+});
+
+test('opening Year while a punch is still saving keeps every month', async ({ page, db }) => {
+  await open(page, 'punches');
+  const save = db.hold(isUpsert('settings'));                                  // the save has started but not reached the punches
+  const december = db.hold(q => q.table === 'punches' && !q.head && q.filters.some(f => f[0] === 'gte' && f[2].startsWith('2026-12')));
+  await addPunch(page, '902', '2026-09-30', '09:00');
+  await expect.poll(save.waiting).toBe(1);
+  await show(page, 'year');
+  await expect.poll(december.waiting).toBe(1);
+  await expect.poll(() => db.log.filter(q => q.table === 'punches' && q.range).length).toBeGreaterThanOrEqual(11);
+  save.release();
+  await saved(page);
+  expect(punchCount(db, '2026-08')).toBe(6);
+  december.release();
+  await expect(main(page).locator('table')).toHaveCount(2);
+  expect(db.tables.punches).toHaveLength(124);
+});
+
+test('a second punch added while the first is saving is saved too', async ({ page, db }) => {
+  await open(page, 'punches');
+  const save = db.hold(isUpsert('punches'));
+  await addPunch(page, '902', '2026-09-30', '09:00');
+  await expect.poll(save.waiting).toBe(1);
+  await addPunch(page, '902', '2026-09-30', '19:00');
+  await expect(page.locator('#save-note')).toHaveText('Saving…');
+  save.release();
+  await saved(page);
+  expect(db.tables.punches.filter(p => p.punched_at.startsWith('2026-09-30') && p.staff_id === '902').map(p => p.punched_at.slice(11))).toEqual(['09:00:00', '19:00:00']);
+});
+
+test('"Saved to database" waits for the last save in the queue', async ({ page, db }) => {
+  await open(page, 'punches');
+  const first = db.hold(q => isUpsert('punches')(q) && q.rows[0].punched_at.endsWith('09:00:00'));
+  const second = db.hold(q => isUpsert('punches')(q) && q.rows[0].punched_at.endsWith('19:00:00'));
+  await addPunch(page, '902', '2026-09-30', '09:00');
+  await expect.poll(first.waiting).toBe(1);
+  await addPunch(page, '902', '2026-09-30', '19:00');
+  first.release();
+  await expect.poll(second.waiting).toBe(1);
+  await expect(page.locator('#save-note')).toHaveText('Saving…');
+  second.release();
+  await saved(page);
+});
+
+test('a month opened while a punch is saving can still have punches deleted', async ({ page, db }) => {
+  await open(page, 'punches');
+  const save = db.hold(isUpsert('punches'));
+  await addPunch(page, '901', '2026-09-30', '20:00');
+  await expect.poll(save.waiting).toBe(1);
+  await page.locator('#m-prev').click();
+  await expect(main(page).locator('[data-act="del-punch"]')).toHaveCount(6);
+  save.release();
+  await saved(page);
+  await main(page).locator('[data-act="del-punch"]').first().click();
+  await saved(page);
+  expect(punchCount(db, '2026-08')).toBe(5);
+  expect(punchCount(db, '2026-09')).toBe(118);
+});
+
+test('undoing a deleted month keeps a punch added since', async ({ page, db }) => {
+  await open(page, 'punches');
+  const button = main(page).locator('[data-act="del-month"][data-ym="2026-08"]');
+  await button.click();
+  await button.click();
+  await expect(page.locator('#toast')).toContainText('Deleted the punches for August 2026.');
+  await saved(page);
+  await addPunch(page, '902', '2026-09-30', '09:00');
+  await saved(page);
+  await page.locator('#toast-undo').click();
+  await saved(page);
+  expect(punchCount(db, '2026-08')).toBe(6);
+  expect(punchCount(db, '2026-09')).toBe(118);
+});
+
+test('signing out waits for a save that is still running', async ({ page, db }) => {
+  await open(page, 'punches');
+  const save = db.hold(isUpsert('punches'));
+  await addPunch(page, '902', '2026-09-30', '09:00');
+  await expect.poll(save.waiting).toBe(1);
+  await show(page, 'setup');
+  await page.locator('[data-act="sign-out"]').click();
+  await expect(page.locator('#save-note')).toHaveText('Saving…');
+  expect(db.session).not.toBeNull();
+  save.release();
+  await expect(page.locator('#login')).toBeVisible();
+  expect(punchCount(db, '2026-09')).toBe(118);
 });
 
 /* ---------- when saving fails ---------- */

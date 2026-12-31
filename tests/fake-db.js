@@ -15,7 +15,20 @@ class FakeDb {
     this.logins = {};          // email -> { password, id }
     this.session = null;
     this.failWrites = '';      // set to a message to make every save fail
+    this.holds = [];
     this.log = [];             // every request, for tests that care what was asked for
+  }
+
+  /* make requests that match wait, as on a slow connection, until the returned function is called */
+  hold(matches) {
+    let release; const h = { matches, waiting: 0, done: new Promise(r => release = r) };
+    this.holds.push(h);
+    return { waiting: () => h.waiting, release: () => { this.holds.splice(this.holds.indexOf(h), 1); release(); } };
+  }
+  async slowQuery(q) {
+    const h = this.holds.find(x => x.matches(q));
+    if (h) { h.waiting++; await h.done; }
+    return this.query(q);
   }
 
   auth(call, arg) {
